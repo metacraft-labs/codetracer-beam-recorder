@@ -52,22 +52,6 @@ jobs:
           private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
           owner: metacraft-labs
 
-      - name: Configure NIX_CONFIG with access-tokens
-        # The original top-level ``env: NIX_CONFIG`` block referenced
-        # ``steps.app-token.outputs.token`` -- but the ``steps`` context
-        # is unavailable at workflow level (the new GitHub Actions
-        # validator rejects the file before any job starts).  Set
-        # ``NIX_CONFIG`` via ``$GITHUB_ENV`` from a step that runs
-        # AFTER ``app-token`` so subsequent ``nix develop`` invocations
-        # can still fetch private flake inputs.
-        run: |
-          {
-            echo 'NIX_CONFIG<<NIX_EOF'
-            echo "access-tokens = github.com=${{ steps.app-token.outputs.token }}"
-            echo 'accept-flake-config = true'
-            echo 'NIX_EOF'
-          } >> "$GITHUB_ENV"
-
       - name: Checkout
         uses: actions/checkout@v4
 
@@ -80,6 +64,10 @@ jobs:
         with:
           env-flavor: nix
           gh-token: ${{ steps.app-token.outputs.token }}
+          # Re-mints the job's Nix GitHub credential before the one-hour
+          # App token expires (setup-dev-env's credential broker).
+          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
+          app-private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
           siblings: |
             codetracer=${{ github.event.inputs.codetracer_ref || github.event.client_payload.codetracer_ref }}
             codetracer-vscode-extension=${{ github.event.inputs.vscode_extension_ref || github.event.client_payload.vscode_extension_ref }}
@@ -87,14 +75,12 @@ jobs:
             codetracer-trace-format-nim
 
       - name: Fetch the flake inputs later steps evaluate, while the token is valid
-        # The GitHub App token minted above is what nix presents for every
-        # github.com fetch (NIX_CONFIG `access-tokens`), and installation
-        # tokens expire one hour after they are minted. `Build codetracer`
-        # can outlast that hour, and after it nix still presents the dead
-        # token and GitHub answers `401 Bad credentials` -- for public
-        # repositories too. The extension's dev shell and this recorder's
-        # dev shell are first evaluated after that build, so fetch every
-        # input of both flakes now; later evaluations find them in the store.
+        # The extension's dev shell and this recorder's dev shell are first
+        # evaluated after `Build codetracer`, which can outlast the App
+        # token's one-hour lifetime. setup-dev-env's credential broker
+        # (app-id / app-private-key above) keeps the job's Nix credential
+        # fresh; fetching every input of both flakes now as well means
+        # those later evaluations find them in the store regardless.
         shell: bash
         run: |
           nix flake archive --accept-flake-config "$GITHUB_WORKSPACE/../codetracer-vscode-extension"
