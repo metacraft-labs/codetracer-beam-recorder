@@ -28,12 +28,36 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 
+# Every assertion either passes through `ok` or stops the script, through
+# `fail` or through `set -e` (a command such as `cargo build` exiting
+# non-zero). The EXIT trap prints one counter line in both cases,
+#
+#   TEST-COUNTS: executed=N passed=N failed=N skipped=N
+#
+# the form CI's test audit reads, so the green `release-check` job of
+# .github/workflows/ci.yml reports how many assertions it held. A stop counts
+# as exactly one failed assertion: the script is fail-fast, so the
+# assertions after it were not executed, and none is skipped.
+# tests/verify-release-check-test-counts.sh holds this contract.
+assertions_passed=0
+
 bold() { printf '\n=== %s ===\n' "$*"; }
-ok() { printf 'OK: %s\n' "$*"; }
+ok() {
+  assertions_passed=$((assertions_passed + 1))
+  printf 'OK: %s\n' "$*"
+}
 fail() {
   printf 'FAIL: %s\n' "$*" >&2
   exit 1
 }
+print_test_counts() {
+  local status=$? failed=0
+  [[ "$status" == 0 ]] || failed=1
+  printf 'TEST-COUNTS: executed=%d passed=%d failed=%d skipped=0\n' \
+    $((assertions_passed + failed)) "$assertions_passed" "$failed"
+  exit "$status"
+}
+trap print_test_counts EXIT
 
 extract_cargo_version() {
   grep -E '^version = "' Cargo.toml | head -n1 | cut -d '"' -f2
@@ -186,4 +210,7 @@ ok "$cli_version_line"
 # so release-check no longer asserts their presence.
 
 bold "Release readiness summary"
-ok "all release-check assertions held for version $cargo_version"
+# Not an assertion of its own, so it is printed without `ok` and is not
+# counted.
+printf 'all %d release-check assertions held for version %s\n' \
+  "$assertions_passed" "$cargo_version"
