@@ -7369,4 +7369,307 @@ mod tests {
             ));
         }
     }
+
+    /// `--include-module` / `--exclude-module` (`docs/module-filters.md`) and
+    /// the source scan that finds the functions a recording traces.
+    mod module_selection {
+        use crate::{
+            discover_trace_functions, erlang_module_name, filter_source_paths_for_modules,
+            is_build_manifest, is_elixir_source, is_erlang_source, is_source_file,
+            manifest_id_for_module, module_selected, project_relative_path, safe_filename,
+            stable_id, trace_copy_path, BuildFilterError, ModuleSelection, TraceFunctionSpec,
+        };
+        use std::fs;
+        use std::path::{Path, PathBuf};
+
+        fn selection(include: &[&str], exclude: &[&str]) -> ModuleSelection {
+            ModuleSelection {
+                include_modules: include.iter().map(|value| value.to_string()).collect(),
+                exclude_modules: exclude.iter().map(|value| value.to_string()).collect(),
+            }
+        }
+
+        fn scratch_dir(label: &str) -> PathBuf {
+            let dir = std::env::temp_dir().join(format!(
+                "ct-beam-{label}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            dir
+        }
+
+        fn write(dir: &Path, name: &str, text: &str) -> PathBuf {
+            let path = dir.join(name);
+            fs::write(&path, text).unwrap();
+            path
+        }
+
+        fn filtered(
+            paths: &[PathBuf],
+            include: &[&str],
+            exclude: &[&str],
+        ) -> Result<Vec<PathBuf>, BuildFilterError> {
+            filter_source_paths_for_modules(paths, &selection(include, exclude))
+        }
+
+        #[test]
+        fn without_filters_every_module_is_recorded() {
+            let all = selection(&[], &[]);
+            for module in ["my_app_server", "Elixir.MyApp.Server", ""] {
+                assert!(module_selected(module, &all), "{module} must be recorded");
+            }
+        }
+
+        #[test]
+        fn include_and_exclude_lists_name_modules_exactly() {
+            let only_server = selection(&["Elixir.MyApp.Server", "my_app_server"], &[]);
+            assert!(module_selected("Elixir.MyApp.Server", &only_server));
+            assert!(module_selected("my_app_server", &only_server));
+            for other in [
+                "Elixir.MyApp",
+                "Elixir.MyApp.Server.Worker",
+                "my_app",
+                "my_app_server_sup",
+                "my_app_serve",
+                "y_app_server",
+            ] {
+                assert!(
+                    !module_selected(other, &only_server),
+                    "{other} is not in the include list"
+                );
+            }
+
+            let without_logger = selection(&[], &["Elixir.Logger.Config"]);
+            assert!(!module_selected("Elixir.Logger.Config", &without_logger));
+            assert!(module_selected("Elixir.Logger", &without_logger));
+            assert!(module_selected(
+                "Elixir.Logger.Config.Extra",
+                &without_logger
+            ));
+        }
+
+        #[test]
+        fn an_excluded_module_stays_out_even_when_included() {
+            let both = selection(&["my_app", "my_app_server"], &["my_app_server"]);
+            assert!(module_selected("my_app", &both));
+            assert!(!module_selected("my_app_server", &both));
+        }
+
+        #[test]
+        fn source_filters_select_erlang_files_by_their_module_attribute() {
+            let dir = scratch_dir("module-filter");
+            let alpha = write(&dir, "alpha_file.erl", "%% alpha\n-module(alpha).\n");
+            let beta = write(&dir, "b.erl", "  -module('beta').\n-export([]).\n");
+            let notes = write(&dir, "notes.ex", "defmodule Notes do\nend\n");
+            let paths = vec![alpha.clone(), beta.clone(), notes.clone()];
+
+            let Ok(unfiltered) = filtered(&paths, &[], &[]) else {
+                panic!("no filters keeps every source");
+            };
+            assert_eq!(unfiltered, paths);
+            let Ok(included) = filtered(&paths, &["alpha"], &[]) else {
+                panic!("alpha is a discovered module");
+            };
+            assert_eq!(included, vec![alpha.clone(), notes.clone()]);
+            let Ok(excluded) = filtered(&paths, &[], &["alpha"]) else {
+                panic!("beta remains after excluding alpha");
+            };
+            assert_eq!(excluded, vec![beta.clone(), notes.clone()]);
+
+            match filtered(&paths, &["gamma"], &[]) {
+                Err(BuildFilterError::Mismatch(detail)) => {
+                    assert!(
+                        detail.contains("gamma")
+                            && detail.contains("alpha")
+                            && detail.contains("beta"),
+                        "the mismatch names the filter and what was discovered: {detail}"
+                    );
+                }
+                _ => panic!("a filter that selects no Erlang module is an error"),
+            }
+
+            let headless = write(&dir, "headless.erl", "-export([]).\n");
+            match filtered(std::slice::from_ref(&headless), &["alpha"], &[]) {
+                Err(BuildFilterError::Io(error)) => {
+                    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+                    assert!(error.to_string().contains("headless.erl"), "{error}");
+                }
+                _ => panic!("an Erlang source without -module cannot be filtered"),
+            }
+            assert_eq!(erlang_module_name(&beta).unwrap(), "beta");
+            fs::remove_dir_all(dir).unwrap();
+        }
+
+        fn summary(functions: &[TraceFunctionSpec]) -> Vec<(String, String, u32, i64)> {
+            functions
+                .iter()
+                .map(|function| {
+                    (
+                        function.module.clone(),
+                        function.function.clone(),
+                        function.arity,
+                        function.line,
+                    )
+                })
+                .collect()
+        }
+
+        fn owned(rows: &[(&str, &str, u32, i64)]) -> Vec<(String, String, u32, i64)> {
+            rows.iter()
+                .map(|(module, function, arity, line)| {
+                    (module.to_string(), function.to_string(), *arity, *line)
+                })
+                .collect()
+        }
+
+        #[test]
+        fn erlang_function_clauses_are_discovered_with_their_arity_and_line() {
+            let dir = scratch_dir("erlang-functions");
+            let source = write(
+                &dir,
+                "shapes.erl",
+                "-module(shapes).\n\
+                 %% area() -> commented out.\n\
+                 -export([zero/0, add/2, fact/1]).\n\
+                 -spec add(integer(), integer()) -> integer().\n\
+                 \n\
+                 zero() -> 0.\n\
+                 add(A, B) ->\n\
+                 \x20   Fun = fun(X) -> X end,\n\
+                 \x20   erlang:display(A),\n\
+                 \x20   Fun(A + B).\n\
+                 fact(0) -> 1;\n\
+                 fact(N) -> N * fact(N - 1).\n\
+                 'quoted'(X) -> X.\n",
+            );
+            let functions =
+                discover_trace_functions(&dir, &[source.clone(), source.clone()], &[]).unwrap();
+            assert_eq!(
+                summary(&functions),
+                owned(&[
+                    ("shapes", "add", 2, 7),
+                    ("shapes", "fact", 1, 11),
+                    ("shapes", "fact", 1, 12),
+                    ("shapes", "quoted", 1, 13),
+                    ("shapes", "zero", 0, 6),
+                ])
+            );
+            for function in &functions {
+                assert_eq!(function.kind, "erlang");
+                assert_eq!(function.manifest_id, manifest_id_for_module("shapes"));
+                assert_ne!(function.location_id, function.clause_id);
+            }
+            fs::remove_dir_all(dir).unwrap();
+        }
+
+        #[test]
+        fn elixir_definitions_are_discovered_under_their_module() {
+            let dir = scratch_dir("elixir-functions");
+            let source = write(
+                &dir,
+                "math.ex",
+                "def stray(a), do: a\n\
+                 defmodule MyApp.Math do\n\
+                 \x20 def add(a, b), do: a + b\n\
+                 \x20 defp helper do\n\
+                 \x20   :ok\n\
+                 \x20 end\n\
+                 \x20 def zero(), do: 0\n\
+                 \x20 def save!(record), do: record\n\
+                 end\n",
+            );
+            let ignored = write(&dir, "README.md", "def readme(a), do: a\n");
+            let functions = discover_trace_functions(&dir, &[source, ignored], &[]).unwrap();
+            assert_eq!(
+                summary(&functions),
+                owned(&[
+                    ("Elixir.MyApp.Math", "add", 2, 3),
+                    ("Elixir.MyApp.Math", "helper", 0, 4),
+                    ("Elixir.MyApp.Math", "save!", 1, 8),
+                    ("Elixir.MyApp.Math", "zero", 0, 7),
+                ])
+            );
+            assert!(functions.iter().all(|function| function.kind == "elixir"));
+            assert!(functions
+                .iter()
+                .all(|function| function.manifest_id == "beam-manifest-v1:Elixir.MyApp.Math"));
+            fs::remove_dir_all(dir).unwrap();
+        }
+
+        #[test]
+        fn source_kinds_and_build_manifests_are_told_apart_by_file_name() {
+            for name in ["lib/app.ex", "script.exs"] {
+                assert!(is_elixir_source(Path::new(name)), "{name} is Elixir");
+                assert!(!is_erlang_source(Path::new(name)), "{name} is not Erlang");
+            }
+            assert!(is_erlang_source(Path::new("src/app.erl")));
+            for name in ["src/app.hrl", "src/app.beam", "README"] {
+                assert!(!is_erlang_source(Path::new(name)), "{name} is not compiled");
+                assert!(!is_elixir_source(Path::new(name)), "{name} is not Elixir");
+            }
+            for name in ["mix.exs", "/project/REBAR.CONFIG", "Makefile"] {
+                assert!(
+                    is_build_manifest(Path::new(name)),
+                    "{name} is a build manifest"
+                );
+            }
+            for name in [
+                "main.exs",
+                "src/app.erl",
+                "rebar.config.script",
+                "Makefile.am",
+            ] {
+                assert!(
+                    !is_build_manifest(Path::new(name)),
+                    "{name} is a program source"
+                );
+            }
+        }
+
+        #[test]
+        fn sources_are_copied_under_files_relative_to_the_source_root() {
+            let root = Path::new("/project");
+            let source = Path::new("/project/src/app.erl");
+            assert_eq!(project_relative_path(root, source), "src/app.erl");
+            assert_eq!(trace_copy_path(root, source), "files/src/app.erl");
+            assert_eq!(
+                project_relative_path(root, Path::new("/elsewhere/app.erl")),
+                "/elsewhere/app.erl"
+            );
+        }
+
+        #[test]
+        fn only_beam_source_files_are_scanned() {
+            for name in ["a.ex", "a.exs", "a.erl", "a.hrl"] {
+                assert!(is_source_file(Path::new(name)), "{name} is a BEAM source");
+            }
+            for name in ["a.beam", "a.md", "rebar.config", "mix.lock"] {
+                assert!(
+                    !is_source_file(Path::new(name)),
+                    "{name} is not a BEAM source"
+                );
+            }
+        }
+
+        #[test]
+        fn manifest_file_names_keep_module_names_readable() {
+            assert_eq!(safe_filename("Elixir.MyApp.Server"), "Elixir.MyApp.Server");
+            assert_eq!(safe_filename("my_app-1"), "my_app-1");
+            assert_eq!(safe_filename("a/b c:d"), "a_b_c_d");
+        }
+
+        #[test]
+        fn location_ids_are_stable_and_never_zero() {
+            // 32-bit FNV-1a: ids written to manifests do not change between
+            // recorder runs or releases.
+            assert_eq!(stable_id(""), 0x811c_9dc5);
+            assert_eq!(stable_id("a"), 0xe40c_292c);
+            assert_eq!(stable_id("foobar"), 0xbf9c_f968);
+            assert_ne!(stable_id("x:location:1"), stable_id("x:location:2"));
+        }
+    }
 }
