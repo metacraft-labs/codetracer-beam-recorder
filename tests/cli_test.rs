@@ -6253,6 +6253,75 @@ fn e2e_cli_env_out_dir_names_the_bundle_destination() {
     }
 }
 
+/// `CODETRACER_BEAM_RECORDER_QUEUE_LIMIT` and
+/// `CODETRACER_BEAM_RECORDER_OVERFLOW_POLICY` (`--help`) are the environment
+/// forms of `--tracer-queue-limit N` and `--tracer-overflow-policy
+/// block|drop` (docs/cli.md), and they are checked as the flags are: a
+/// usable value lets the recording run, and a value the flag refuses is
+/// refused with an `invalid_arguments` diagnostic before the target runs.
+/// The Erlang runtime reads both variables itself when its start options
+/// lack them, and quietly uses the default for a value it cannot use
+/// (`codetracer_session.erl`), so this check is what keeps a mistyped
+/// setting from being replaced by the default without a word.
+#[test]
+fn e2e_cli_env_tracer_settings_are_checked_like_their_flags() {
+    let tmp = temp_dir("env-tracer-settings");
+    let run_with = |variable: &str, value: &str, script: &str, out_dir: &Path| {
+        let mut command = clean_recorder_command();
+        for name in [
+            "CODETRACER_BEAM_RECORDER_TRACER_BACKEND",
+            "CODETRACER_BEAM_RECORDER_QUEUE_LIMIT",
+            "CODETRACER_BEAM_RECORDER_OVERFLOW_POLICY",
+        ] {
+            command.env_remove(name);
+        }
+        command
+            .args(["record", "--out-dir", out_dir.to_str().unwrap(), "--"])
+            .args(["sh", "-c", script])
+            .env(variable, value)
+            .output()
+            .unwrap_or_else(|error| panic!("run with {variable}={value}: {error}"))
+    };
+
+    for (variable, value) in [
+        ("CODETRACER_BEAM_RECORDER_QUEUE_LIMIT", "8"),
+        ("CODETRACER_BEAM_RECORDER_OVERFLOW_POLICY", "block"),
+        ("CODETRACER_BEAM_RECORDER_OVERFLOW_POLICY", "drop"),
+    ] {
+        let out_dir = tmp.join(format!("accepted-{variable}-{value}"));
+        let output = run_with(variable, value, "printf accepted-target", &out_dir);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{variable}={value} must be accepted\n{}",
+            output_text(&output)
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "accepted-target");
+        assert!(
+            out_dir.join("trace_meta.json").is_file(),
+            "{variable}={value} must not stop the recording"
+        );
+    }
+
+    for (variable, value) in [
+        ("CODETRACER_BEAM_RECORDER_QUEUE_LIMIT", "0"),
+        ("CODETRACER_BEAM_RECORDER_QUEUE_LIMIT", "-1"),
+        ("CODETRACER_BEAM_RECORDER_QUEUE_LIMIT", "lots"),
+        ("CODETRACER_BEAM_RECORDER_OVERFLOW_POLICY", "spill"),
+    ] {
+        let out_dir = tmp.join(format!("refused-{variable}-{value}"));
+        let output = run_with(variable, value, "echo SHOULD_NOT_RUN", &out_dir);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{variable}={value} must be refused\n{}",
+            output_text(&output)
+        );
+        assert_recorder_error(output, "invalid_arguments");
+    }
+    let _ = fs::remove_dir_all(&tmp);
+}
+
 #[test]
 fn e2e_cli_compile_records_real_erlang_project() {
     let tmp = temp_dir("m11-compile-record");
