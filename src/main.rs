@@ -6865,4 +6865,508 @@ mod tests {
             "the error must name the directory it could not create: {message}"
         );
     }
+
+    /// The `record` / `compile` / `instrument` command lines documented in
+    /// `docs/cli.md`: every option, both spellings, and the diagnostics a
+    /// malformed command line gets.
+    mod command_line {
+        use crate::{
+            parse_bool_flag, parse_build_options, parse_record_options, parse_root_mfa,
+            should_fall_back_to_legacy_alias, value_limit_env, BuildOptions, BuildParseResult,
+            OverflowPolicy, ParsedRecordCommand, RecordOptions, RecorderDiagnostic, TracerBackend,
+        };
+        use std::path::PathBuf;
+
+        fn strings(values: &[&str]) -> Vec<String> {
+            values.iter().map(|value| value.to_string()).collect()
+        }
+
+        fn paths(values: &[&str]) -> Vec<PathBuf> {
+            values.iter().map(PathBuf::from).collect()
+        }
+
+        fn record(values: &[&str]) -> RecordOptions {
+            match parse_record_options(strings(values)) {
+                Ok(ParsedRecordCommand::Record(options)) => *options,
+                Ok(_) => panic!("{values:?} must parse as a recording"),
+                Err(error) => panic!("{values:?} was rejected: {}", error.message),
+            }
+        }
+
+        fn record_error(values: &[&str]) -> RecorderDiagnostic {
+            match parse_record_options(strings(values)) {
+                Ok(_) => panic!("{values:?} must be rejected"),
+                Err(error) => error,
+            }
+        }
+
+        fn build(values: &[&str]) -> BuildOptions {
+            match parse_build_options(strings(values)) {
+                Ok(BuildParseResult::Build(options)) => options,
+                Ok(_) => panic!("{values:?} must parse as a build"),
+                Err(error) => panic!("{values:?} was rejected: {}", error.message),
+            }
+        }
+
+        fn build_error(values: &[&str]) -> RecorderDiagnostic {
+            match parse_build_options(strings(values)) {
+                Ok(_) => panic!("{values:?} must be rejected"),
+                Err(error) => error,
+            }
+        }
+
+        fn assert_invalid(error: &RecorderDiagnostic, mentions: &str) {
+            assert_eq!(error.code, "invalid_arguments", "{}", error.message);
+            assert!(
+                error.message.contains(mentions),
+                "the diagnostic must mention {mentions}: {}",
+                error.message
+            );
+        }
+
+        fn assert_all_record_options(options: &RecordOptions) {
+            assert_eq!(options.out_dir, PathBuf::from("/tmp/ct-out"));
+            assert_eq!(options.build_dir, Some(PathBuf::from("/tmp/ct-build")));
+            assert_eq!(options.source_dirs, paths(&["src", "lib"]));
+            assert_eq!(options.source_maps, paths(&["maps/one.json", "maps"]));
+            assert_eq!(
+                options.include_modules,
+                strings(&["Elixir.MyApp.Server", "my_app_server"])
+            );
+            assert_eq!(
+                options.exclude_modules,
+                strings(&["Elixir.Logger.Config", "noisy"])
+            );
+            let root = options.root_mfa.as_ref().expect("--root-mfa is kept");
+            assert_eq!(
+                (root.module.as_str(), root.function.as_str(), root.arity),
+                ("canonical_flow", "main", 2)
+            );
+            assert!(!options.capture_messages);
+            assert_eq!(options.tracer_backend, TracerBackend::Native);
+            assert_eq!(options.tracer_queue_limit, Some(16));
+            assert_eq!(options.tracer_overflow_policy, Some(OverflowPolicy::Drop));
+            assert_eq!(options.target, strings(&["erl", "-noshell"]));
+        }
+
+        #[test]
+        fn record_accepts_every_documented_option_with_a_separate_value() {
+            let options = record(&[
+                "--out-dir",
+                "/tmp/ct-out",
+                "--build-dir",
+                "/tmp/ct-build",
+                "--source-dir",
+                "src",
+                "--source-dir",
+                "lib",
+                "--source-map",
+                "maps/one.json",
+                "--source-map",
+                "maps",
+                "--include-module",
+                "Elixir.MyApp.Server",
+                "--include-module",
+                "my_app_server",
+                "--exclude-module",
+                "Elixir.Logger.Config",
+                "--exclude-module",
+                "noisy",
+                "--root-mfa",
+                "canonical_flow:main/2",
+                "--capture-messages",
+                "false",
+                "--value-max-depth",
+                "3",
+                "--value-max-sequence-items",
+                "4",
+                "--value-max-binary-bytes",
+                "5",
+                "--value-max-map-pairs",
+                "6",
+                "--value-max-string-bytes",
+                "7",
+                "--tracer-backend",
+                "native",
+                "--tracer-queue-limit",
+                "16",
+                "--tracer-overflow-policy",
+                "drop",
+                "--",
+                "erl",
+                "-noshell",
+            ]);
+            assert_all_record_options(&options);
+            let limits = &options.value_limits;
+            assert_eq!(
+                (
+                    limits.max_depth,
+                    limits.max_sequence_items,
+                    limits.max_binary_bytes,
+                    limits.max_map_pairs,
+                    limits.max_string_bytes,
+                ),
+                (Some(3), Some(4), Some(5), Some(6), Some(7))
+            );
+        }
+
+        #[test]
+        fn record_accepts_the_equals_spelling_of_path_and_choice_options() {
+            let options = record(&[
+                "--out-dir=/tmp/ct-out",
+                "--build-dir=/tmp/ct-build",
+                "--source-dir=src",
+                "--source-dir=lib",
+                "--source-map=maps/one.json",
+                "--source-map=maps",
+                "--include-module=Elixir.MyApp.Server",
+                "--include-module=my_app_server",
+                "--exclude-module=Elixir.Logger.Config",
+                "--exclude-module=noisy",
+                "--root-mfa=canonical_flow:main/2",
+                "--capture-messages=false",
+                "--tracer-backend=native",
+                "--tracer-queue-limit=16",
+                "--tracer-overflow-policy=drop",
+                "--",
+                "erl",
+                "-noshell",
+            ]);
+            assert_all_record_options(&options);
+        }
+
+        #[test]
+        fn record_accepts_the_short_out_dir_flag_and_the_default_choices() {
+            let options = record(&[
+                "-o",
+                "/tmp/ct-short",
+                "--capture-messages",
+                "on",
+                "--",
+                "sh",
+            ]);
+            assert_eq!(options.out_dir, PathBuf::from("/tmp/ct-short"));
+            assert!(options.capture_messages);
+            let options = record(&[
+                "--tracer-backend",
+                "process",
+                "--tracer-overflow-policy",
+                "block",
+                "--",
+                "sh",
+            ]);
+            assert_eq!(options.tracer_backend, TracerBackend::Process);
+            assert_eq!(options.tracer_overflow_policy, Some(OverflowPolicy::Block));
+            let options = record(&["--tracer-backend=process", "--", "sh"]);
+            assert_eq!(options.tracer_backend, TracerBackend::Process);
+        }
+
+        #[test]
+        fn record_options_that_take_a_value_reject_a_missing_value() {
+            for flag in [
+                "-o",
+                "--out-dir",
+                "--build-dir",
+                "--source-dir",
+                "--source-map",
+                "--include-module",
+                "--exclude-module",
+                "--root-mfa",
+                "--capture-messages",
+                "--value-max-depth",
+                "--value-max-sequence-items",
+                "--value-max-binary-bytes",
+                "--value-max-map-pairs",
+                "--value-max-string-bytes",
+                "--tracer-backend",
+                "--tracer-queue-limit",
+                "--tracer-overflow-policy",
+            ] {
+                assert_invalid(&record_error(&[flag]), flag);
+            }
+        }
+
+        #[test]
+        fn record_rejects_malformed_option_values() {
+            for (args, mentions) in [
+                (vec!["--capture-messages", "maybe", "--", "sh"], "maybe"),
+                (vec!["--capture-messages=maybe", "--", "sh"], "maybe"),
+                (
+                    vec!["--value-max-depth", "-1", "--", "sh"],
+                    "--value-max-depth",
+                ),
+                (
+                    vec!["--value-max-sequence-items", "many", "--", "sh"],
+                    "--value-max-sequence-items",
+                ),
+                (vec!["--tracer-backend", "threads", "--", "sh"], "threads"),
+                (vec!["--tracer-backend=threads", "--", "sh"], "threads"),
+                (
+                    vec!["--tracer-overflow-policy", "spill", "--", "sh"],
+                    "spill",
+                ),
+                (vec!["--tracer-overflow-policy=spill", "--", "sh"], "spill"),
+                (vec!["--tracer-queue-limit", "lots", "--", "sh"], "lots"),
+                (vec!["--tracer-queue-limit=lots", "--", "sh"], "lots"),
+                (vec!["--tracer-queue-limit", "0", "--", "sh"], "> 0"),
+                (vec!["--tracer-queue-limit=0", "--", "sh"], "> 0"),
+                (
+                    vec!["--root-mfa", "canonical_flow", "--", "sh"],
+                    "canonical_flow",
+                ),
+                (vec!["--root-mfa=m:f/x", "--", "sh"], "m:f/x"),
+                (vec!["--no-such-option", "--", "sh"], "--no-such-option"),
+            ] {
+                assert_invalid(&record_error(&args), mentions);
+            }
+        }
+
+        #[test]
+        fn record_help_and_version_are_recognised_before_the_target_only() {
+            for flag in ["-h", "--help"] {
+                assert!(matches!(
+                    parse_record_options(strings(&["--out-dir", "/tmp/x", flag])),
+                    Ok(ParsedRecordCommand::Help)
+                ));
+            }
+            for flag in ["-V", "--version"] {
+                assert!(matches!(
+                    parse_record_options(strings(&[flag])),
+                    Ok(ParsedRecordCommand::Version)
+                ));
+            }
+            // After the separator they belong to the launch command.
+            let options = record(&["--", "erl", "--help", "-V"]);
+            assert_eq!(options.target, strings(&["erl", "--help", "-V"]));
+        }
+
+        #[test]
+        fn record_target_starts_at_the_first_non_option_argument() {
+            let options = record(&[
+                "--source-dir",
+                "src",
+                "mix",
+                "run",
+                "--out-dir",
+                "/tmp/ignored",
+                "-e",
+                "IO.puts(1)",
+            ]);
+            assert_eq!(options.source_dirs, paths(&["src"]));
+            assert_eq!(
+                options.target,
+                strings(&[
+                    "mix",
+                    "run",
+                    "--out-dir",
+                    "/tmp/ignored",
+                    "-e",
+                    "IO.puts(1)"
+                ])
+            );
+            assert_ne!(options.out_dir, PathBuf::from("/tmp/ignored"));
+        }
+
+        #[test]
+        fn boolean_options_accept_the_documented_spellings_only() {
+            for value in ["1", "true", "yes", "on"] {
+                assert!(parse_bool_flag(value).unwrap(), "{value} means true");
+            }
+            for value in ["0", "false", "no", "off"] {
+                assert!(!parse_bool_flag(value).unwrap(), "{value} means false");
+            }
+            for value in ["", "TRUE", "y", "2"] {
+                assert_invalid(&parse_bool_flag(value).unwrap_err(), "expected boolean");
+            }
+        }
+
+        #[test]
+        fn root_mfa_is_module_colon_function_slash_arity() {
+            let mfa = parse_root_mfa("my_app:'odd/name'/3").unwrap();
+            assert_eq!(
+                (mfa.module.as_str(), mfa.function.as_str(), mfa.arity),
+                ("my_app", "'odd/name'", 3)
+            );
+            for value in ["my_app", "my_app:main", "my_app:main/one", "my_app:main/-1"] {
+                assert_invalid(&parse_root_mfa(value).unwrap_err(), value);
+            }
+        }
+
+        /// `--tracer-*` and `--capture-messages` reach the runtime session
+        /// as its start options.
+        #[test]
+        fn tracer_settings_reach_the_runtime_session_options() {
+            let runtime_options = |values: &[&str]| {
+                let runtime = crate::RuntimeSession::prepare(&record(values)).unwrap();
+                crate::erlang_runtime_options(&runtime)
+            };
+            let native = runtime_options(&[
+                "--out-dir",
+                "/tmp/ct-tracer-options",
+                "--tracer-backend",
+                "native",
+                "--tracer-queue-limit",
+                "8",
+                "--tracer-overflow-policy",
+                "drop",
+                "--capture-messages",
+                "false",
+                "--",
+                "sh",
+            ]);
+            for term in [
+                "{tracer_backend,native}",
+                "{queue_limit,8}",
+                "{overflow_policy,drop}",
+                "{capture_messages,false}",
+            ] {
+                assert!(native.contains(term), "{term} missing from {native}");
+            }
+            let process = runtime_options(&[
+                "--out-dir",
+                "/tmp/ct-tracer-options",
+                "--tracer-backend",
+                "process",
+                "--tracer-overflow-policy",
+                "block",
+                "--",
+                "sh",
+            ]);
+            for term in ["{tracer_backend,process}", "{overflow_policy,block}"] {
+                assert!(process.contains(term), "{term} missing from {process}");
+            }
+            assert!(!process.contains("queue_limit"), "{process}");
+        }
+
+        /// The limits reach the term encoder through the environment
+        /// variables `codetracer_value_encoder.erl` reads.
+        #[test]
+        fn value_limits_are_exported_under_the_encoder_environment_names() {
+            let options = record(&[
+                "--value-max-depth",
+                "3",
+                "--value-max-sequence-items",
+                "4",
+                "--value-max-binary-bytes",
+                "5",
+                "--value-max-map-pairs",
+                "6",
+                "--value-max-string-bytes",
+                "7",
+                "--",
+                "sh",
+            ]);
+            let expected: Vec<(String, String)> = [
+                ("CODETRACER_ELIXIR_VALUE_MAX_DEPTH", "3"),
+                ("CODETRACER_ELIXIR_VALUE_MAX_SEQUENCE_ITEMS", "4"),
+                ("CODETRACER_ELIXIR_VALUE_MAX_BINARY_BYTES", "5"),
+                ("CODETRACER_ELIXIR_VALUE_MAX_MAP_PAIRS", "6"),
+                ("CODETRACER_ELIXIR_VALUE_MAX_STRING_BYTES", "7"),
+            ]
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect();
+            assert_eq!(value_limit_env(&options.value_limits), expected);
+            assert!(value_limit_env(&record(&["--", "sh"]).value_limits).is_empty());
+        }
+
+        #[test]
+        fn build_accepts_every_option_in_both_spellings() {
+            for args in [
+                vec![
+                    "--build-dir",
+                    "/tmp/ct-build",
+                    "--source-dir",
+                    "src",
+                    "--source-map",
+                    "maps",
+                    "--include-module",
+                    "kept",
+                    "--exclude-module",
+                    "dropped",
+                    "lib",
+                ],
+                vec![
+                    "--build-dir=/tmp/ct-build",
+                    "--source-dir=src",
+                    "--source-map=maps",
+                    "--include-module=kept",
+                    "--exclude-module=dropped",
+                    "lib",
+                ],
+            ] {
+                let options = build(&args);
+                assert_eq!(options.build_dir, PathBuf::from("/tmp/ct-build"));
+                assert_eq!(options.source_dirs, paths(&["src", "lib"]), "{args:?}");
+                assert_eq!(options.source_maps, paths(&["maps"]));
+                assert_eq!(options.include_modules, strings(&["kept"]));
+                assert_eq!(options.exclude_modules, strings(&["dropped"]));
+                assert!(options.target_command.is_none());
+            }
+        }
+
+        #[test]
+        fn build_defaults_and_rejections() {
+            assert_eq!(
+                build(&["--source-dir", "src"]).build_dir,
+                PathBuf::from("_codetracer")
+                    .join("beam-recorder")
+                    .join("standalone")
+            );
+            assert_invalid(&build_error(&[]), "--source-dir");
+            assert_invalid(&build_error(&["--build-dir", "/tmp/b"]), "--source-dir");
+            assert_invalid(
+                &build_error(&["--source-dir", "src", "--", "erl"]),
+                "do not execute target commands",
+            );
+            assert_invalid(&build_error(&["--source-dir", "src", "--bogus"]), "--bogus");
+            for flag in [
+                "--build-dir",
+                "--source-dir",
+                "--source-map",
+                "--include-module",
+                "--exclude-module",
+            ] {
+                assert_invalid(&build_error(&["--source-dir", "src", flag]), flag);
+            }
+            for flag in ["-h", "--help"] {
+                assert!(matches!(
+                    parse_build_options(strings(&[flag])),
+                    Ok(BuildParseResult::Help)
+                ));
+            }
+            for flag in ["-V", "--version"] {
+                assert!(matches!(
+                    parse_build_options(strings(&[flag])),
+                    Ok(BuildParseResult::Version)
+                ));
+            }
+        }
+
+        /// `compile -- <command>` without build options is the legacy alias
+        /// for `record`; a command line that names a build option is a
+        /// build command line and keeps its own diagnostic.
+        #[test]
+        fn only_a_build_free_command_line_with_a_target_falls_back_to_record() {
+            let invalid = RecorderDiagnostic::invalid_arguments("x");
+            let fallback =
+                |args: &[&str]| should_fall_back_to_legacy_alias(&strings(args), &invalid);
+            assert!(fallback(&["--out-dir", "/tmp/t", "--", "erl"]));
+            assert!(!fallback(&["--out-dir", "/tmp/t"]));
+            for build_flag in [
+                &["--source-dir", "src"][..],
+                &["--source-dir=src"][..],
+                &["--build-dir", "b"][..],
+                &["--build-dir=b"][..],
+            ] {
+                let mut args = build_flag.to_vec();
+                args.extend(["--", "erl"]);
+                assert!(!fallback(&args), "{args:?} is a build command line");
+            }
+            assert!(!should_fall_back_to_legacy_alias(
+                &strings(&["--", "erl"]),
+                &RecorderDiagnostic::missing_target()
+            ));
+        }
+    }
 }
