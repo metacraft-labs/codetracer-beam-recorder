@@ -176,10 +176,6 @@ but has known limitations:
 - Multiple `defmodule` blocks in one `.ex` file: only the first is
   recognized. Workaround: split into one module per file (Phoenix /
   Mix's standard layout already does this).
-- Function-head argument lists with commas inside literals (maps,
-  tuples, lists) inflate the detected arity. Workaround: refactor
-  the head to bind the arg name and pattern-match in the body
-  (`def f(req) do x = req.foo; ... end`).
 
 The full `erl_anno`-based discovery from `+debug_info` is the
 followup; the source-file parser is the M0-era bootstrap path.

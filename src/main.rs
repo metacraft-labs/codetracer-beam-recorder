@@ -4916,10 +4916,9 @@ fn collect_erlang_trace_functions(
         if function.is_empty() || !is_erlang_function_name(&function) {
             continue;
         }
-        let Some((args, _)) = rest.split_once(')') else {
+        let Some(arity) = arity_from_args(rest) else {
             continue;
         };
-        let arity = arity_from_args(args);
         functions.push(trace_function_spec(TraceFunctionInput {
             source_root,
             source_maps,
@@ -4995,19 +4994,59 @@ fn arity_from_elixir_def(text: &str) -> u32 {
     let Some(after_name) = text.split_once('(').map(|(_, rest)| rest) else {
         return 0;
     };
-    let Some((args, _)) = after_name.split_once(')') else {
-        return 0;
-    };
-    arity_from_args(args)
+    arity_from_args(after_name).unwrap_or(0)
 }
 
-fn arity_from_args(args: &str) -> u32 {
-    let args = args.trim();
-    if args.is_empty() {
-        0
-    } else {
-        args.split(',').count() as u32
+/// Counts the arguments of a function head from the text that follows its
+/// opening parenthesis, up to the parenthesis that closes it. Only commas at
+/// the top level separate arguments: those inside a nested tuple, list, map,
+/// binary or call, or inside a string, quoted atom or character literal, do
+/// not. `None` when the argument list does not close within `text`.
+fn arity_from_args(text: &str) -> Option<u32> {
+    let mut chars = text.chars().peekable();
+    let mut depth = 0u32;
+    let mut separators = 0u32;
+    let mut empty = true;
+    let mut previous: Option<char> = None;
+    while let Some(ch) = chars.next() {
+        match ch {
+            ')' if depth == 0 => return Some(if empty { 0 } else { separators + 1 }),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            '<' if chars.peek() == Some(&'<') => {
+                chars.next();
+                depth += 1;
+            }
+            '>' if chars.peek() == Some(&'>') => {
+                chars.next();
+                depth = depth.saturating_sub(1);
+            }
+            ',' if depth == 0 => separators += 1,
+            '"' | '\'' => {
+                while let Some(quoted) = chars.next() {
+                    if quoted == '\\' {
+                        chars.next();
+                    } else if quoted == ch {
+                        break;
+                    }
+                }
+            }
+            // A character literal, `$c` in Erlang or `?c` in Elixir, maybe
+            // escaped. Not after a name character: Elixir names and atoms can
+            // end in `?`. After an Erlang macro's `?` it skips only the first
+            // letter of the macro name.
+            '$' | '?' if !previous.is_some_and(|p| p.is_alphanumeric() || p == '_') => {
+                let literal = chars.next();
+                if literal == Some('\\') {
+                    chars.next();
+                }
+            }
+            _ => {}
+        }
+        empty &= ch.is_whitespace();
+        previous = Some(ch);
     }
+    None
 }
 
 fn is_erlang_function_name(name: &str) -> bool {
@@ -7597,6 +7636,72 @@ mod tests {
             assert!(functions
                 .iter()
                 .all(|function| function.manifest_id == "beam-manifest-v1:Elixir.MyApp.Math"));
+            fs::remove_dir_all(dir).unwrap();
+        }
+
+        #[test]
+        fn function_head_arity_counts_only_top_level_arguments() {
+            // A comma or parenthesis inside a tuple, list, map, binary, macro
+            // call, string, quoted atom or character literal does not
+            // separate arguments: every clause keeps the arity of its
+            // definition, the MFA the runtime patterns (docs/module-filters.md).
+            let dir = scratch_dir("head-arity");
+            let erlang = write(
+                &dir,
+                "heads.erl",
+                "-module(heads).\n\
+                 -define(WRAP(X), {wrapped, X}).\n\
+                 area({square, Side}) -> Side * Side;\n\
+                 area({rect, W, H}) -> W * H;\n\
+                 area({circle, R}) when is_number(R) -> 3 * R * R.\n\
+                 first([H, _ | _], {A, B}) -> {H, A, B}.\n\
+                 lookup(#{key := K, default := D}, Map) -> maps:get(K, Map, D).\n\
+                 split(<<Len:8, Body:Len/binary, Rest/binary>>, Acc) -> {Body, Rest, Acc}.\n\
+                 unwrap(?WRAP(X), Y) -> {X, Y}.\n\
+                 greet(\"Hello, \", Name) -> Name.\n\
+                 close(')', Rest) -> Rest.\n\
+                 delim($,) -> comma;\n\
+                 delim($)) -> close_paren.\n\
+                 tokens([$( | T], Depth) -> tokens(T, Depth + 1).\n",
+            );
+            let elixir = write(
+                &dir,
+                "heads.ex",
+                "defmodule Heads do\n\
+                 \x20 def area({:square, side}), do: side * side\n\
+                 \x20 def lookup(%{key: k, default: d}, map), do: Map.get(map, k, d)\n\
+                 \x20 def first([h, _ | _], {a, b}), do: {h, a, b}\n\
+                 \x20 def split(<<len::8, body::binary-size(len), rest::binary>>, acc), do: acc\n\
+                 \x20 def greet(\"Hello, \" <> name, greeting), do: {greeting, name}\n\
+                 \x20 def close(:\")\", rest), do: rest\n\
+                 \x20 def tokens([?( | rest], depth), do: tokens(rest, depth + 1)\n\
+                 end\n",
+            );
+            let functions = discover_trace_functions(&dir, &[erlang, elixir], &[]).unwrap();
+            assert_eq!(
+                summary(&functions),
+                owned(&[
+                    ("Elixir.Heads", "area", 1, 2),
+                    ("Elixir.Heads", "close", 2, 7),
+                    ("Elixir.Heads", "first", 2, 4),
+                    ("Elixir.Heads", "greet", 2, 6),
+                    ("Elixir.Heads", "lookup", 2, 3),
+                    ("Elixir.Heads", "split", 2, 5),
+                    ("Elixir.Heads", "tokens", 2, 8),
+                    ("heads", "area", 1, 3),
+                    ("heads", "area", 1, 4),
+                    ("heads", "area", 1, 5),
+                    ("heads", "close", 2, 11),
+                    ("heads", "delim", 1, 12),
+                    ("heads", "delim", 1, 13),
+                    ("heads", "first", 2, 6),
+                    ("heads", "greet", 2, 10),
+                    ("heads", "lookup", 2, 7),
+                    ("heads", "split", 2, 8),
+                    ("heads", "tokens", 2, 14),
+                    ("heads", "unwrap", 2, 9),
+                ])
+            );
             fs::remove_dir_all(dir).unwrap();
         }
 
