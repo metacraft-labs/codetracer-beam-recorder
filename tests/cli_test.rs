@@ -6207,6 +6207,52 @@ fn e2e_cli_env_disabled_set_to_another_value_still_records() {
     let _ = fs::remove_dir_all(&tmp);
 }
 
+/// Without `--out-dir` the bundle goes to the directory named by
+/// `CODETRACER_BEAM_RECORDER_OUT_DIR`, or by its legacy alias
+/// `CODETRACER_ELIXIR_RECORDER_OUT_DIR` (`--help`, docs/cli.md), not to the
+/// default `./ct-traces`.
+#[test]
+fn e2e_cli_env_out_dir_names_the_bundle_destination() {
+    for variable in [
+        "CODETRACER_BEAM_RECORDER_OUT_DIR",
+        "CODETRACER_ELIXIR_RECORDER_OUT_DIR",
+    ] {
+        let tmp = temp_dir("env-out-dir");
+        let env_out_dir = tmp.join("env-out");
+        let output = clean_recorder_command()
+            .args(["record", "--", "sh", "-c", "printf env-out-dir-target"])
+            .current_dir(&tmp)
+            .env(variable, &env_out_dir)
+            .output()
+            .unwrap_or_else(|error| panic!("run with {variable}: {error}"));
+
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{variable}\n{}",
+            output_text(&output)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "env-out-dir-target"
+        );
+        for artifact in ["trace_meta.json", "sh.ct"] {
+            assert!(
+                env_out_dir.join(artifact).is_file(),
+                "{variable} must receive {artifact}; it holds {:?} and the working \
+                 directory holds {:?}",
+                files_in(&env_out_dir),
+                files_in(&tmp)
+            );
+        }
+        assert!(
+            !tmp.join("ct-traces").exists(),
+            "the default ./ct-traces must not be used when {variable} is set"
+        );
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}
+
 #[test]
 fn e2e_cli_compile_records_real_erlang_project() {
     let tmp = temp_dir("m11-compile-record");
