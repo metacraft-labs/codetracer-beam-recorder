@@ -553,6 +553,10 @@ struct RecordOptions {
     build_dir: Option<PathBuf>,
     source_dirs: Vec<PathBuf>,
     source_maps: Vec<PathBuf>,
+    /// `--include-app` / `--exclude-app`: the OTP applications of the Mix
+    /// project the recorder builds for a `record -- mix …` target.
+    include_apps: Vec<String>,
+    exclude_apps: Vec<String>,
     include_modules: Vec<String>,
     exclude_modules: Vec<String>,
     root_mfa: Option<RootMfa>,
@@ -691,6 +695,8 @@ fn parse_record_options(args: Vec<String>) -> Result<ParsedRecordCommand, Record
     let mut build_dir = None;
     let mut source_dirs = Vec::new();
     let mut source_maps = Vec::new();
+    let mut include_apps = Vec::new();
+    let mut exclude_apps = Vec::new();
     let mut include_modules = Vec::new();
     let mut exclude_modules = Vec::new();
     let mut root_mfa = None;
@@ -746,6 +752,24 @@ fn parse_record_options(args: Vec<String>) -> Result<ParsedRecordCommand, Record
                     )));
                 };
                 source_maps.push(PathBuf::from(value));
+            }
+            "--include-app" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(RecorderDiagnostic::invalid_arguments(format!(
+                        "{arg} requires an application name"
+                    )));
+                };
+                include_apps.push(value.clone());
+            }
+            "--exclude-app" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(RecorderDiagnostic::invalid_arguments(format!(
+                        "{arg} requires an application name"
+                    )));
+                };
+                exclude_apps.push(value.clone());
             }
             "--include-module" => {
                 index += 1;
@@ -874,6 +898,12 @@ fn parse_record_options(args: Vec<String>) -> Result<ParsedRecordCommand, Record
             _ if arg.starts_with("--source-map=") => {
                 source_maps.push(PathBuf::from(arg.trim_start_matches("--source-map=")));
             }
+            _ if arg.starts_with("--include-app=") => {
+                include_apps.push(arg.trim_start_matches("--include-app=").to_string());
+            }
+            _ if arg.starts_with("--exclude-app=") => {
+                exclude_apps.push(arg.trim_start_matches("--exclude-app=").to_string());
+            }
             _ if arg.starts_with("--include-module=") => {
                 include_modules.push(arg.trim_start_matches("--include-module=").to_string());
             }
@@ -909,6 +939,8 @@ fn parse_record_options(args: Vec<String>) -> Result<ParsedRecordCommand, Record
         build_dir,
         source_dirs,
         source_maps,
+        include_apps,
+        exclude_apps,
         include_modules,
         exclude_modules,
         root_mfa,
@@ -2276,9 +2308,11 @@ impl RuntimeSession {
                 )
             };
             let expression = format!(
-                "Code.require_file({source_map}); CodetracerBeamRecorder.ElixirSourceMap.build_mix_project(build_dir: {build_dir}, include_modules: {include}, exclude_modules: {exclude})",
+                "Code.require_file({source_map}); CodetracerBeamRecorder.ElixirSourceMap.build_mix_project(build_dir: {build_dir}, include_apps: {include_apps}, exclude_apps: {exclude_apps}, include_modules: {include}, exclude_modules: {exclude})",
                 source_map = elixir_string(&source_map.display().to_string()),
                 build_dir = elixir_string(&build_dir.display().to_string()),
+                include_apps = patterns(&options.include_apps),
+                exclude_apps = patterns(&options.exclude_apps),
                 include = patterns(&options.include_modules),
                 exclude = patterns(&options.exclude_modules),
             );
@@ -7059,6 +7093,43 @@ mod tests {
             assert_eq!(options.tracer_overflow_policy, Some(OverflowPolicy::Block));
             let options = record(&["--tracer-backend=process", "--", "sh"]);
             assert_eq!(options.tracer_backend, TracerBackend::Process);
+        }
+
+        /// `docs/cli.md` lists `--include-app APP` / `--exclude-app APP` as
+        /// repeatable `record` options, and `docs/module-filters.md` records
+        /// a Mix program with them. Both spellings accumulate in order, the
+        /// launch command is left alone, and a missing name is diagnosed.
+        #[test]
+        fn record_accepts_the_documented_app_filters() {
+            let options = record(&[
+                "--out-dir",
+                "ct-traces",
+                "--include-app",
+                "my_app",
+                "--include-app=my_app_web",
+                "--exclude-app",
+                "my_app_admin",
+                "--exclude-app=my_app_legacy",
+                "--",
+                "mix",
+                "run",
+                "-e",
+                "MyApp.main()",
+            ]);
+            assert_eq!(options.include_apps, strings(&["my_app", "my_app_web"]));
+            assert_eq!(
+                options.exclude_apps,
+                strings(&["my_app_admin", "my_app_legacy"])
+            );
+            assert_eq!(
+                options.target,
+                strings(&["mix", "run", "-e", "MyApp.main()"])
+            );
+            for flag in ["--include-app", "--exclude-app"] {
+                let error = record_error(&[flag]);
+                assert_invalid(&error, flag);
+                assert_invalid(&error, "requires an application name");
+            }
         }
 
         #[test]
