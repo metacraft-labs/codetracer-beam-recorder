@@ -7672,4 +7672,195 @@ mod tests {
             assert_ne!(stable_id("x:location:1"), stable_id("x:location:2"));
         }
     }
+
+    /// How a launch command (`docs/launch-targets.md`) is classified and
+    /// rewritten so that the recording session brackets the entry point.
+    mod launch_command {
+        use crate::{
+            decode_hex, elixir_charlist, elixir_string, erlang_atom, erlang_string,
+            erlang_string_list, erlang_string_vec, extract_erl_start_function, optional_u32_erlang,
+            remove_erl_init_stop, remove_root_mfa_start, target_program_name, type_kind_from_name,
+            RootMfa,
+        };
+        use codetracer_trace_types::TypeKind;
+        use std::path::PathBuf;
+
+        fn strings(values: &[&str]) -> Vec<String> {
+            values.iter().map(|value| value.to_string()).collect()
+        }
+
+        #[test]
+        fn launcher_names_drop_directories_and_windows_suffixes() {
+            for (command, name) in [
+                ("/usr/lib/erlang/bin/erl", "erl"),
+                ("mix.bat", "mix"),
+                ("ELIXIR.CMD", "ELIXIR"),
+                ("escript.Exe", "escript"),
+                ("rebar3", "rebar3"),
+                // A bare suffix is a file name, not a suffix on an empty stem.
+                (".exe", ".exe"),
+                ("erl.sh", "erl.sh"),
+            ] {
+                assert_eq!(target_program_name(command), name, "{command}");
+            }
+        }
+
+        #[test]
+        fn erl_start_function_is_taken_from_the_first_non_init_s_flag() {
+            let mut args = strings(&[
+                "-noshell",
+                "-s",
+                "canonical_flow",
+                "main",
+                "-s",
+                "init",
+                "stop",
+            ]);
+            assert_eq!(
+                extract_erl_start_function(&mut args),
+                Some(("canonical_flow".to_string(), "main".to_string()))
+            );
+            assert_eq!(args, strings(&["-noshell", "-s", "init", "stop"]));
+
+            // `-s Module` alone calls Module:start().
+            let mut args = strings(&["-s", "canonical_flow", "-noshell"]);
+            assert_eq!(
+                extract_erl_start_function(&mut args),
+                Some(("canonical_flow".to_string(), "start".to_string()))
+            );
+            assert_eq!(args, strings(&["-noshell"]));
+            let mut args = strings(&["-s", "canonical_flow"]);
+            assert_eq!(
+                extract_erl_start_function(&mut args),
+                Some(("canonical_flow".to_string(), "start".to_string()))
+            );
+            assert!(args.is_empty());
+
+            let mut args = strings(&["-s", "init", "stop", "-s", "app", "run", "-extra", "x"]);
+            assert_eq!(
+                extract_erl_start_function(&mut args),
+                Some(("app".to_string(), "run".to_string()))
+            );
+            assert_eq!(args, strings(&["-s", "init", "stop", "-extra", "x"]));
+
+            for unchanged in [
+                strings(&["-noshell", "-eval", "ok."]),
+                strings(&["-s", "init", "stop"]),
+                strings(&["-noshell", "-s"]),
+            ] {
+                let mut args = unchanged.clone();
+                assert_eq!(extract_erl_start_function(&mut args), None);
+                assert_eq!(args, unchanged);
+            }
+        }
+
+        #[test]
+        fn every_init_stop_is_removed_and_nothing_else() {
+            let mut args = strings(&["-s", "init", "stop", "-noshell", "-s", "init", "stop"]);
+            remove_erl_init_stop(&mut args);
+            assert_eq!(args, strings(&["-noshell"]));
+            let mut args = strings(&["-s", "init", "stop", "-s", "init", "stop"]);
+            remove_erl_init_stop(&mut args);
+            assert!(args.is_empty());
+            for unchanged in [
+                strings(&["-s", "init"]),
+                strings(&["-s", "init", "restart"]),
+                strings(&["-s", "app", "stop"]),
+                strings(&["-x", "init", "stop"]),
+                strings(&["-noshell", "-s", "init"]),
+            ] {
+                let mut args = unchanged.clone();
+                remove_erl_init_stop(&mut args);
+                assert_eq!(args, unchanged);
+            }
+        }
+
+        #[test]
+        fn the_root_mfa_start_flag_is_removed_once() {
+            let root = RootMfa {
+                module: "app".to_string(),
+                function: "main".to_string(),
+                arity: 0,
+            };
+            let mut args = strings(&["-noshell", "-s", "app", "main", "-s", "app", "other"]);
+            remove_root_mfa_start(&mut args, &root);
+            assert_eq!(args, strings(&["-noshell", "-s", "app", "other"]));
+            let mut args = strings(&["-s", "app", "-noshell"]);
+            remove_root_mfa_start(&mut args, &root);
+            assert_eq!(args, strings(&["-noshell"]));
+            let mut args = strings(&["-noshell", "-s", "app"]);
+            remove_root_mfa_start(&mut args, &root);
+            assert_eq!(args, strings(&["-noshell"]));
+            for unchanged in [
+                strings(&["-s", "other", "main"]),
+                strings(&["-x", "app", "main"]),
+                strings(&["-noshell", "-s"]),
+            ] {
+                let mut args = unchanged.clone();
+                remove_root_mfa_start(&mut args, &root);
+                assert_eq!(args, unchanged);
+            }
+        }
+
+        #[test]
+        fn generated_literals_quote_names_and_paths() {
+            assert_eq!(erlang_atom("__info__"), "'__info__'");
+            assert_eq!(erlang_atom(r"it's\here"), r"'it\'s\\here'");
+            assert_eq!(erlang_string(r#"C:\a "b""#), r#""C:\\a \"b\"""#);
+            assert_eq!(elixir_string(r#"C:\a "b""#), r#""C:\\a \"b\"""#);
+            assert_eq!(elixir_charlist(r#"C:\a "b""#), r#"~c"C:\\a \"b\"""#);
+            assert_eq!(optional_u32_erlang(Some(7)), "7");
+            assert_eq!(optional_u32_erlang(None), "undefined");
+            assert_eq!(
+                erlang_string_list(&[PathBuf::from("/a/x.erl"), PathBuf::from(r#"b"c"#)]),
+                r#"["/a/x.erl","b\"c"]"#
+            );
+            assert_eq!(erlang_string_list(&[]), "[]");
+            assert_eq!(
+                erlang_string_vec(&strings(&["m.json", r"C:\m.json"])),
+                r#"["m.json","C:\\m.json"]"#
+            );
+            assert_eq!(erlang_string_vec(&[]), "[]");
+        }
+
+        #[test]
+        fn big_integer_bytes_are_decoded_from_hex() {
+            assert_eq!(decode_hex("").unwrap(), Vec::<u8>::new());
+            assert_eq!(
+                decode_hex("00ff10Ab").unwrap(),
+                vec![0x00, 0xff, 0x10, 0xab]
+            );
+            assert!(decode_hex("abc").unwrap_err().contains("odd length"));
+            assert!(decode_hex("zz").unwrap_err().contains("invalid hex byte"));
+        }
+
+        #[test]
+        fn encoder_type_kinds_map_onto_trace_type_kinds() {
+            for (name, kind) in [
+                ("Seq", TypeKind::Seq),
+                ("Set", TypeKind::Set),
+                ("Array", TypeKind::Array),
+                ("Struct", TypeKind::Struct),
+                ("Int", TypeKind::Int),
+                ("Float", TypeKind::Float),
+                ("String", TypeKind::String),
+                ("Char", TypeKind::Char),
+                ("Bool", TypeKind::Bool),
+                ("Ref", TypeKind::Ref),
+                ("Raw", TypeKind::Raw),
+                ("TableKind", TypeKind::TableKind),
+                ("FunctionKind", TypeKind::FunctionKind),
+                ("Tuple", TypeKind::Tuple),
+                ("None", TypeKind::None),
+                ("NonExpanded", TypeKind::NonExpanded),
+                ("Error", TypeKind::Error),
+                ("Any", TypeKind::Any),
+            ] {
+                assert_eq!(type_kind_from_name(name), Some(kind), "{name}");
+            }
+            for unknown in ["", "int", "Map", "Variant"] {
+                assert_eq!(type_kind_from_name(unknown), None, "{unknown}");
+            }
+        }
+    }
 }
