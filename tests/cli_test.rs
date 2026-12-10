@@ -6173,9 +6173,8 @@ fn e2e_cli_env_disabled_runs_the_target_without_recording() {
     let _ = fs::remove_dir_all(&tmp);
 }
 
-/// Only `1` and `true` disable recording: with
-/// `CODETRACER_BEAM_RECORDER_DISABLED` set to `0` or `false` the target is
-/// recorded as usual.
+/// `CODETRACER_BEAM_RECORDER_DISABLED` set to `0` or `false` does not
+/// disable recording: the target is recorded as usual.
 #[test]
 fn e2e_cli_env_disabled_set_to_another_value_still_records() {
     let tmp = temp_dir("env-not-disabled");
@@ -6254,11 +6253,12 @@ fn e2e_cli_env_out_dir_names_the_bundle_destination() {
 }
 
 /// `CODETRACER_BEAM_RECORDER_QUEUE_LIMIT` and
-/// `CODETRACER_BEAM_RECORDER_OVERFLOW_POLICY` (`--help`) are the environment
-/// forms of `--tracer-queue-limit N` and `--tracer-overflow-policy
-/// block|drop` (docs/cli.md), and they are checked as the flags are: a
-/// usable value lets the recording run, and a value the flag refuses is
-/// refused with an `invalid_arguments` diagnostic before the target runs.
+/// `CODETRACER_BEAM_RECORDER_OVERFLOW_POLICY` set, from the environment, the
+/// native-backend queue cap and overflow policy that `--tracer-queue-limit N`
+/// and `--tracer-overflow-policy block|drop` set (`--help`), and they are
+/// checked as those flags are: a usable value lets the recording run, and a
+/// value the flag refuses is refused with an `invalid_arguments` diagnostic
+/// before the target runs.
 /// The Erlang runtime reads both variables itself when its start options
 /// lack them, and quietly uses the default for a value it cannot use
 /// (`codetracer_session.erl`), so this check is what keeps a mistyped
