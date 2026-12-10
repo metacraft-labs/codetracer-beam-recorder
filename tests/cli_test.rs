@@ -6111,6 +6111,102 @@ fn e2e_cli_honors_env_vars_and_compile_instrument_aliases() {
     }
 }
 
+/// The names of the entries in `dir`, sorted; none when it does not exist.
+fn files_in(dir: &Path) -> Vec<String> {
+    match fs::read_dir(dir) {
+        Ok(entries) => {
+            let mut names = entries
+                .map(|entry| {
+                    entry
+                        .expect("read directory entry")
+                        .file_name()
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .collect::<Vec<_>>();
+            names.sort();
+            names
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => panic!("read {}: {error}", dir.display()),
+    }
+}
+
+/// `CODETRACER_BEAM_RECORDER_DISABLED`, or its legacy alias
+/// `CODETRACER_ELIXIR_RECORDER_DISABLED`, set to `1` or `true` runs the target
+/// without recording (`--help`, docs/cli.md): the target's output and exit
+/// status come through, and nothing is written to the output directory.
+#[test]
+fn e2e_cli_env_disabled_runs_the_target_without_recording() {
+    let tmp = temp_dir("env-disabled");
+    for (variable, value) in [
+        ("CODETRACER_BEAM_RECORDER_DISABLED", "1"),
+        ("CODETRACER_BEAM_RECORDER_DISABLED", "true"),
+        ("CODETRACER_ELIXIR_RECORDER_DISABLED", "1"),
+        ("CODETRACER_ELIXIR_RECORDER_DISABLED", "true"),
+    ] {
+        let out_dir = tmp.join(format!("{variable}-{value}"));
+        let output = clean_recorder_command()
+            .args(["record", "--out-dir", out_dir.to_str().unwrap(), "--"])
+            .args(["sh", "-c", "printf unrecorded-target; exit 17"])
+            .env(variable, value)
+            .output()
+            .unwrap_or_else(|error| panic!("run with {variable}={value}: {error}"));
+
+        assert_eq!(
+            output.status.code(),
+            Some(17),
+            "{variable}={value}\n{}",
+            output_text(&output)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "unrecorded-target",
+            "{variable}={value}"
+        );
+        assert_eq!(
+            files_in(&out_dir),
+            Vec::<String>::new(),
+            "{variable}={value} must not record anything"
+        );
+    }
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+/// Only `1` and `true` disable recording: with
+/// `CODETRACER_BEAM_RECORDER_DISABLED` set to `0` or `false` the target is
+/// recorded as usual.
+#[test]
+fn e2e_cli_env_disabled_set_to_another_value_still_records() {
+    let tmp = temp_dir("env-not-disabled");
+    for value in ["0", "false"] {
+        let out_dir = tmp.join(value);
+        let output = clean_recorder_command()
+            .args(["record", "--out-dir", out_dir.to_str().unwrap(), "--"])
+            .args(["sh", "-c", "printf recorded-target; exit 3"])
+            .env("CODETRACER_BEAM_RECORDER_DISABLED", value)
+            .output()
+            .unwrap_or_else(|error| panic!("run with DISABLED={value}: {error}"));
+
+        assert_eq!(
+            output.status.code(),
+            Some(3),
+            "CODETRACER_BEAM_RECORDER_DISABLED={value}\n{}",
+            output_text(&output)
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "recorded-target");
+        for artifact in ["trace_meta.json", "sh.ct"] {
+            assert!(
+                out_dir.join(artifact).is_file(),
+                "CODETRACER_BEAM_RECORDER_DISABLED={value} must still record {artifact}; \
+                 the output directory holds {:?}",
+                files_in(&out_dir)
+            );
+        }
+    }
+    let _ = fs::remove_dir_all(&tmp);
+}
+
 #[test]
 fn e2e_cli_compile_records_real_erlang_project() {
     let tmp = temp_dir("m11-compile-record");
