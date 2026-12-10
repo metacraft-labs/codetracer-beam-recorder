@@ -77,6 +77,20 @@ Versions are SemVer; the canonical version lives in `Cargo.toml`.
   the top level, every "nothing was instrumented" guard still passed and
   the recording silently described half the program. `quote` blocks are
   exempt.
+- The `hex` packaging channel builds, verifies and publishes the
+  `codetracer_beam_recorder` package that the root `mix.exs` describes.
+  `just build-package hex`, `just verify-package hex` and
+  `publish-hex.yml` looked for `rebar3_codetracer/mix.exs`, which does
+  not exist, and reported success anyway: no `.tar` was built,
+  verification printed OK without checking anything, and a tag push
+  published nothing and ended green. `build-package hex` now writes
+  `codetracer_beam_recorder-<version>.tar` next to `mix.exs`.
+  `verify-package hex` passes only when `mix hex.build` succeeds without
+  a warning, and fails by default when `mix` or Hex is missing
+  (`CT_VERIFY_STRICT=0` turns that into a `SKIP:` line, never an OK). A
+  missing `mix.exs` fails all three with a message naming it.
+  `tests/verify-hex-package-channel.sh`, run by `just test`, holds them
+  to this.
 
 ### Notes
 

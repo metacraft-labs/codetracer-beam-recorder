@@ -4,6 +4,10 @@ name: publish-hex
 # pushes (the primary release path) and also accepts a manual
 # workflow_dispatch (per Repo-Requirements.md §2.5.4).
 #
+# The package is the Mix project at the repository root (mix.exs). A run
+# without mix.exs, or whose `mix hex.build` fails, fails: there is no
+# "nothing to publish" success.
+#
 # Required secrets:
 #   HEX_API_KEY        Hex.pm API key with publish permission on
 #                      the codetracer_beam_recorder package.
@@ -49,12 +53,16 @@ jobs:
         # installed hex + rebar by default; do the same here.
         run: nix shell nixpkgs#erlang nixpkgs#elixir -c bash -c 'mix local.hex --force && mix local.rebar --force'
 
-      - name: Verify mix.exs version
-        if: ${{ hashFiles('rebar3_codetracer/mix.exs') != '' }}
+      - name: Build the Hex package
+        # No `if:`: the package is built on every run, dry runs included,
+        # so a broken package fails before anything would be uploaded.
+        # tests/verify-hex-package-channel.sh runs this step and the next.
         run: |
-          # The Hex package metadata lives under rebar3_codetracer/ in
-          # this repo; adjust the path if/when the layout changes.
-          nix shell nixpkgs#erlang nixpkgs#elixir -c bash -c 'cd rebar3_codetracer && mix hex.build --unpack || mix hex.build'
+          if [[ ! -f mix.exs ]]; then
+            echo "::error::mix.exs not found at the repository root; there is no Hex package to build."
+            exit 1
+          fi
+          nix shell nixpkgs#erlang nixpkgs#elixir -c mix hex.build
 
       - name: Publish to Hex
         if: ${{ github.event_name == 'push' || inputs.dry_run != true }}
@@ -65,8 +73,8 @@ jobs:
             echo "::warning::HEX_API_KEY not set; skipping publish (dry-run)."
             exit 0
           fi
-          if [[ -f rebar3_codetracer/mix.exs ]]; then
-            nix shell nixpkgs#erlang nixpkgs#elixir -c bash -c 'cd rebar3_codetracer && mix hex.publish --yes'
-          else
-            echo "::warning::mix.exs not found; nothing to publish."
+          if [[ ! -f mix.exs ]]; then
+            echo "::error::mix.exs not found at the repository root; there is no Hex package to publish."
+            exit 1
           fi
+          nix shell nixpkgs#erlang nixpkgs#elixir -c mix hex.publish --yes

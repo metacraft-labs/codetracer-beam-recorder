@@ -8,7 +8,7 @@ build-native:
   cd rebar3_codetracer && rebar3 compile
 
 test:
-  if ! command -v cargo >/dev/null 2>&1 || ! command -v nimble >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1 || ! command -v elixir >/dev/null 2>&1 || ! command -v mix >/dev/null 2>&1 || ! command -v erl >/dev/null 2>&1 || ! command -v erlc >/dev/null 2>&1 || ! command -v rebar3 >/dev/null 2>&1 || ! command -v yq >/dev/null 2>&1; then nix develop --command just test; else just test-rust && just test-goldens && just test-elixir && just test-erlang && just verify-trace-format-dependency && just verify-ci-sibling-provisioning && just test-integration && just verify-elixir-fixture-generation-no-silent-skip && just verify-beam-fixture-generation-no-silent-skip && just verify-runtime-session-test-no-silent-skip && just verify-launch-targets-test-no-silent-skip && just verify-function-trace-test-no-silent-skip && just verify-message-trace-test-no-silent-skip && just verify-manifest-source-location-test-no-silent-skip && just verify-step-instrumentation-test-no-silent-skip && just verify-native-tracer-parity-test-no-silent-skip && just verify-native-tracer-ordering-test-no-silent-skip && just verify-native-tracer-overflow-test-no-silent-skip && just verify-native-tracer-bench-test-no-silent-skip && just verify-otp-fixture-matrix-test-no-silent-skip && just verify-plug-smoke-test-no-silent-skip && just verify-plug-requests-test-no-silent-skip && just verify-phoenix-requests-test-no-silent-skip && just verify-nested-requests-test-no-silent-skip && just verify-stress-event-volume-test-no-silent-skip && just verify-release-check-no-silent-skip && just verify-release-check-test-counts && just verify-hex-smoke-test; fi
+  if ! command -v cargo >/dev/null 2>&1 || ! command -v nimble >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1 || ! command -v elixir >/dev/null 2>&1 || ! command -v mix >/dev/null 2>&1 || ! command -v erl >/dev/null 2>&1 || ! command -v erlc >/dev/null 2>&1 || ! command -v rebar3 >/dev/null 2>&1 || ! command -v yq >/dev/null 2>&1; then nix develop --command just test; else just test-rust && just test-goldens && just test-elixir && just test-erlang && just verify-trace-format-dependency && just verify-ci-sibling-provisioning && just test-integration && just verify-elixir-fixture-generation-no-silent-skip && just verify-beam-fixture-generation-no-silent-skip && just verify-runtime-session-test-no-silent-skip && just verify-launch-targets-test-no-silent-skip && just verify-function-trace-test-no-silent-skip && just verify-message-trace-test-no-silent-skip && just verify-manifest-source-location-test-no-silent-skip && just verify-step-instrumentation-test-no-silent-skip && just verify-native-tracer-parity-test-no-silent-skip && just verify-native-tracer-ordering-test-no-silent-skip && just verify-native-tracer-overflow-test-no-silent-skip && just verify-native-tracer-bench-test-no-silent-skip && just verify-otp-fixture-matrix-test-no-silent-skip && just verify-plug-smoke-test-no-silent-skip && just verify-plug-requests-test-no-silent-skip && just verify-phoenix-requests-test-no-silent-skip && just verify-nested-requests-test-no-silent-skip && just verify-stress-event-volume-test-no-silent-skip && just verify-release-check-no-silent-skip && just verify-release-check-test-counts && just verify-hex-smoke-test && just verify-hex-package-channel; fi
 
 t: test
 
@@ -151,6 +151,12 @@ verify-release-check-test-counts:
 verify-hex-smoke-test:
   bash tests/verify-hex-smoke-test.sh
 
+# build-package hex, verify-package hex and publish-hex.yml must build the Hex
+# package mix.exs describes, and fail rather than report success when they
+# cannot.
+verify-hex-package-channel:
+  bash tests/verify-hex-package-channel.sh
+
 release-check:
   bash scripts/release-check.sh
 
@@ -231,7 +237,7 @@ lint-rust:
   cargo clippy --locked --all-targets -- -D warnings
 
 lint-shell:
-  shellcheck tests/verify-repo-requirements.sh tests/verify-golden-contract.sh tests/verify-trace-format-dependency.sh tests/verify-ci-sibling-provisioning.sh tests/verify-ecosystem-matrix-toolchains.sh tests/verify-elixir-fixture-generation-no-silent-skip.sh tests/verify-beam-fixture-generation-no-silent-skip.sh tests/verify-runtime-session-test-no-silent-skip.sh tests/verify-launch-targets-test-no-silent-skip.sh tests/verify-function-trace-test-no-silent-skip.sh tests/verify-message-trace-test-no-silent-skip.sh tests/verify-manifest-source-location-test-no-silent-skip.sh tests/verify-step-instrumentation-test-no-silent-skip.sh tests/verify-native-tracer-parity-test-no-silent-skip.sh tests/verify-native-tracer-ordering-test-no-silent-skip.sh tests/verify-native-tracer-overflow-test-no-silent-skip.sh tests/verify-native-tracer-bench-test-no-silent-skip.sh tests/verify-otp-fixture-matrix-test-no-silent-skip.sh tests/verify-plug-smoke-test-no-silent-skip.sh tests/verify-plug-requests-test-no-silent-skip.sh tests/verify-phoenix-requests-test-no-silent-skip.sh tests/verify-nested-requests-test-no-silent-skip.sh tests/verify-stress-event-volume-test-no-silent-skip.sh tests/verify-release-check-no-silent-skip.sh tests/verify-release-check-test-counts.sh tests/verify-hex-smoke-test.sh tests/fixtures/*.sh scripts/*.sh
+  shellcheck tests/verify-repo-requirements.sh tests/verify-golden-contract.sh tests/verify-trace-format-dependency.sh tests/verify-ci-sibling-provisioning.sh tests/verify-ecosystem-matrix-toolchains.sh tests/verify-elixir-fixture-generation-no-silent-skip.sh tests/verify-beam-fixture-generation-no-silent-skip.sh tests/verify-runtime-session-test-no-silent-skip.sh tests/verify-launch-targets-test-no-silent-skip.sh tests/verify-function-trace-test-no-silent-skip.sh tests/verify-message-trace-test-no-silent-skip.sh tests/verify-manifest-source-location-test-no-silent-skip.sh tests/verify-step-instrumentation-test-no-silent-skip.sh tests/verify-native-tracer-parity-test-no-silent-skip.sh tests/verify-native-tracer-ordering-test-no-silent-skip.sh tests/verify-native-tracer-overflow-test-no-silent-skip.sh tests/verify-native-tracer-bench-test-no-silent-skip.sh tests/verify-otp-fixture-matrix-test-no-silent-skip.sh tests/verify-plug-smoke-test-no-silent-skip.sh tests/verify-plug-requests-test-no-silent-skip.sh tests/verify-phoenix-requests-test-no-silent-skip.sh tests/verify-nested-requests-test-no-silent-skip.sh tests/verify-stress-event-volume-test-no-silent-skip.sh tests/verify-release-check-no-silent-skip.sh tests/verify-release-check-test-counts.sh tests/verify-hex-smoke-test.sh tests/verify-hex-package-channel.sh tests/fixtures/*.sh scripts/*.sh
 
 verify-repo-requirements:
   bash tests/verify-repo-requirements.sh
@@ -248,7 +254,7 @@ format-rust:
   cargo fmt
 
 format-shell:
-  shfmt -w tests/verify-repo-requirements.sh tests/verify-golden-contract.sh tests/verify-trace-format-dependency.sh tests/verify-ci-sibling-provisioning.sh tests/verify-ecosystem-matrix-toolchains.sh tests/verify-elixir-fixture-generation-no-silent-skip.sh tests/verify-beam-fixture-generation-no-silent-skip.sh tests/verify-runtime-session-test-no-silent-skip.sh tests/verify-launch-targets-test-no-silent-skip.sh tests/verify-function-trace-test-no-silent-skip.sh tests/verify-message-trace-test-no-silent-skip.sh tests/verify-manifest-source-location-test-no-silent-skip.sh tests/verify-step-instrumentation-test-no-silent-skip.sh tests/verify-native-tracer-parity-test-no-silent-skip.sh tests/verify-native-tracer-ordering-test-no-silent-skip.sh tests/verify-native-tracer-overflow-test-no-silent-skip.sh tests/verify-native-tracer-bench-test-no-silent-skip.sh tests/verify-otp-fixture-matrix-test-no-silent-skip.sh tests/verify-plug-smoke-test-no-silent-skip.sh tests/verify-plug-requests-test-no-silent-skip.sh tests/verify-phoenix-requests-test-no-silent-skip.sh tests/verify-nested-requests-test-no-silent-skip.sh tests/verify-stress-event-volume-test-no-silent-skip.sh tests/verify-release-check-no-silent-skip.sh tests/verify-release-check-test-counts.sh tests/verify-hex-smoke-test.sh tests/fixtures/*.sh scripts/*.sh
+  shfmt -w tests/verify-repo-requirements.sh tests/verify-golden-contract.sh tests/verify-trace-format-dependency.sh tests/verify-ci-sibling-provisioning.sh tests/verify-ecosystem-matrix-toolchains.sh tests/verify-elixir-fixture-generation-no-silent-skip.sh tests/verify-beam-fixture-generation-no-silent-skip.sh tests/verify-runtime-session-test-no-silent-skip.sh tests/verify-launch-targets-test-no-silent-skip.sh tests/verify-function-trace-test-no-silent-skip.sh tests/verify-message-trace-test-no-silent-skip.sh tests/verify-manifest-source-location-test-no-silent-skip.sh tests/verify-step-instrumentation-test-no-silent-skip.sh tests/verify-native-tracer-parity-test-no-silent-skip.sh tests/verify-native-tracer-ordering-test-no-silent-skip.sh tests/verify-native-tracer-overflow-test-no-silent-skip.sh tests/verify-native-tracer-bench-test-no-silent-skip.sh tests/verify-otp-fixture-matrix-test-no-silent-skip.sh tests/verify-plug-smoke-test-no-silent-skip.sh tests/verify-plug-requests-test-no-silent-skip.sh tests/verify-phoenix-requests-test-no-silent-skip.sh tests/verify-nested-requests-test-no-silent-skip.sh tests/verify-stress-event-volume-test-no-silent-skip.sh tests/verify-release-check-no-silent-skip.sh tests/verify-release-check-test-counts.sh tests/verify-hex-smoke-test.sh tests/verify-hex-package-channel.sh tests/fixtures/*.sh scripts/*.sh
 
 test-integration-fixture:
   just test-integration
@@ -293,11 +299,21 @@ build-package channel:
   set -euo pipefail
   case "{{channel}}" in
       hex)
-          just build
-          if command -v mix >/dev/null 2>&1 && [ -f rebar3_codetracer/mix.exs ]; then
-              cd rebar3_codetracer && mix hex.build || true
-          else
-              echo "[build-package hex] mix or rebar3_codetracer/mix.exs missing; nothing to archive yet."
+          # The codetracer_beam_recorder Hex package is the Mix project at the
+          # repository root. It holds sources only (`package: files:` in
+          # mix.exs), so nothing is compiled first, and `mix hex.build` writes
+          # <package>-<version>.tar next to mix.exs.
+          if [ ! -f mix.exs ]; then
+              echo "::error::[build-package hex] mix.exs not found at the repository root; it defines the Hex package, so there is nothing to build." >&2
+              exit 1
+          fi
+          if ! command -v mix >/dev/null 2>&1; then
+              echo "::error::[build-package hex] mix is not on PATH; run this from the dev shell (nix develop)." >&2
+              exit 1
+          fi
+          if ! mix hex.build; then
+              echo "::error::[build-package hex] mix hex.build failed; see its output above (Hex installs with 'mix local.hex --force')." >&2
+              exit 1
           fi
           ;;
       *)
@@ -306,27 +322,61 @@ build-package channel:
           ;;
   esac
 
-# Verify the artifact produced by `build-package <channel>`.
+# Verify the artifact produced by `build-package <channel>`: for hex,
+# `mix hex.build` must succeed and print no warning. Strict by default: when
+# the check cannot run (no mix, no Hex) it fails, and CT_VERIFY_STRICT=0 turns
+# that into a SKIP line. OK is printed only after mix hex.build ran cleanly.
 verify-package channel:
   #!/usr/bin/env python3
-  import os, shutil, subprocess, sys
+  import os, re, shutil, subprocess, sys, tempfile
   from pathlib import Path
   ch = "{{channel}}"
-  strict = os.environ.get("CT_VERIFY_STRICT") == "1"
+  strict = os.environ.get("CT_VERIFY_STRICT", "1") != "0"
+  def fail(message):
+      print(f"::error::[verify] {message}", file=sys.stderr)
+      sys.exit(1)
+  def cannot_run(message):
+      if strict:
+          fail(f"{message}; CT_VERIFY_STRICT=0 skips this check")
+      print(f"[verify] SKIP: {message}; the hex package was not verified")
+      sys.exit(0)
   if ch != "hex":
       print(f"::error::unknown channel {ch!r}; BEAM recorder only supports 'hex'")
       sys.exit(1)
-  rebar = Path("rebar3_codetracer")
-  if not rebar.exists():
-      print("[verify] rebar3_codetracer/ not present; nothing to verify")
-      sys.exit(0)
-  if shutil.which("mix"):
-      subprocess.run(["mix", "hex.build", "--unpack"], cwd=rebar, check=False)
-      print("[verify] hex build OK")
-  else:
-      if strict:
-          print("::error::mix required in strict mode"); sys.exit(1)
-      print("[verify] SKIP: mix not on PATH")
+  # The package is the Mix project at the repository root. Without mix.exs
+  # there is no package: that fails, whatever CT_VERIFY_STRICT says.
+  if not Path("mix.exs").is_file():
+      fail("mix.exs not found at the repository root; it defines the Hex package")
+  mix = shutil.which("mix")
+  if mix is None:
+      cannot_run("mix is not on PATH")
+  # +fnu: under a non-UTF-8 locale Elixir warns about the VM's file name
+  # encoding, which says nothing about the package.
+  env = dict(os.environ)
+  env["ELIXIR_ERL_OPTIONS"] = (env.get("ELIXIR_ERL_OPTIONS", "") + " +fnu").strip()
+  run = dict(env=env, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace")
+  with tempfile.TemporaryDirectory() as tmp:
+      # Asked outside the project, so that only the Hex archive decides.
+      if subprocess.run([mix, "help", "hex.build"], cwd=tmp, **run).returncode != 0:
+          cannot_run("mix has no hex.build task (install Hex with 'mix local.hex --force')")
+      try:
+          build = subprocess.run([mix, "hex.build", "--unpack", "--output", os.path.join(tmp, "package")], check=True, **run)
+      except subprocess.CalledProcessError as error:
+          sys.stdout.write(error.stdout)
+          sys.stderr.write(error.stderr)
+          fail(f"mix hex.build exited {error.returncode}")
+  sys.stdout.write(build.stdout)
+  sys.stderr.write(build.stderr)
+  # Hex prints its warnings in yellow; Elixir and Mix start theirs with
+  # "warning:".
+  output = build.stdout + build.stderr
+  ansi = re.compile(r"\x1b\[[0-9;]*m")
+  warnings = [ansi.sub("", w).strip() for w in re.findall(r"\x1b\[33m(.*?)(?:\x1b\[0m|\Z)", output, re.S)]
+  warnings += [ansi.sub("", line).strip() for line in output.splitlines()
+               if "\x1b[33m" not in line and re.match(r"\s*warning:", ansi.sub("", line))]
+  if warnings:
+      fail("mix hex.build reported %d warning(s): %s" % (len(warnings), " | ".join(w.splitlines()[0] for w in warnings if w)))
+  print("[verify] hex build OK")
 
 # Per-channel shortcut.
 build-hex:

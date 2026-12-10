@@ -6,6 +6,9 @@
 .repro/
 /_build/
 /erl_crash.dump
+# `just build-package hex` writes the Hex package, <package>-<version>.tar,
+# next to mix.exs.
+/*.tar
 rebar3_codetracer/_build/
 test-programs/erlang/**/_build/
 test-programs/erlang/**/_checkouts/
