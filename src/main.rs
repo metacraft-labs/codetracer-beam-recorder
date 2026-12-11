@@ -553,6 +553,10 @@ struct RecordOptions {
     build_dir: Option<PathBuf>,
     source_dirs: Vec<PathBuf>,
     source_maps: Vec<PathBuf>,
+    /// `--include-app` / `--exclude-app`: the OTP applications of the Mix
+    /// project the recorder builds for a `record -- mix …` target.
+    include_apps: Vec<String>,
+    exclude_apps: Vec<String>,
     include_modules: Vec<String>,
     exclude_modules: Vec<String>,
     root_mfa: Option<RootMfa>,
@@ -691,6 +695,8 @@ fn parse_record_options(args: Vec<String>) -> Result<ParsedRecordCommand, Record
     let mut build_dir = None;
     let mut source_dirs = Vec::new();
     let mut source_maps = Vec::new();
+    let mut include_apps = Vec::new();
+    let mut exclude_apps = Vec::new();
     let mut include_modules = Vec::new();
     let mut exclude_modules = Vec::new();
     let mut root_mfa = None;
@@ -746,6 +752,24 @@ fn parse_record_options(args: Vec<String>) -> Result<ParsedRecordCommand, Record
                     )));
                 };
                 source_maps.push(PathBuf::from(value));
+            }
+            "--include-app" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(RecorderDiagnostic::invalid_arguments(format!(
+                        "{arg} requires an application name"
+                    )));
+                };
+                include_apps.push(value.clone());
+            }
+            "--exclude-app" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(RecorderDiagnostic::invalid_arguments(format!(
+                        "{arg} requires an application name"
+                    )));
+                };
+                exclude_apps.push(value.clone());
             }
             "--include-module" => {
                 index += 1;
@@ -874,6 +898,12 @@ fn parse_record_options(args: Vec<String>) -> Result<ParsedRecordCommand, Record
             _ if arg.starts_with("--source-map=") => {
                 source_maps.push(PathBuf::from(arg.trim_start_matches("--source-map=")));
             }
+            _ if arg.starts_with("--include-app=") => {
+                include_apps.push(arg.trim_start_matches("--include-app=").to_string());
+            }
+            _ if arg.starts_with("--exclude-app=") => {
+                exclude_apps.push(arg.trim_start_matches("--exclude-app=").to_string());
+            }
             _ if arg.starts_with("--include-module=") => {
                 include_modules.push(arg.trim_start_matches("--include-module=").to_string());
             }
@@ -909,6 +939,8 @@ fn parse_record_options(args: Vec<String>) -> Result<ParsedRecordCommand, Record
         build_dir,
         source_dirs,
         source_maps,
+        include_apps,
+        exclude_apps,
         include_modules,
         exclude_modules,
         root_mfa,
@@ -2276,9 +2308,11 @@ impl RuntimeSession {
                 )
             };
             let expression = format!(
-                "Code.require_file({source_map}); CodetracerBeamRecorder.ElixirSourceMap.build_mix_project(build_dir: {build_dir}, include_modules: {include}, exclude_modules: {exclude})",
+                "Code.require_file({source_map}); CodetracerBeamRecorder.ElixirSourceMap.build_mix_project(build_dir: {build_dir}, include_apps: {include_apps}, exclude_apps: {exclude_apps}, include_modules: {include}, exclude_modules: {exclude})",
                 source_map = elixir_string(&source_map.display().to_string()),
                 build_dir = elixir_string(&build_dir.display().to_string()),
+                include_apps = patterns(&options.include_apps),
+                exclude_apps = patterns(&options.exclude_apps),
                 include = patterns(&options.include_modules),
                 exclude = patterns(&options.exclude_modules),
             );
@@ -6864,5 +6898,1040 @@ mod tests {
             ),
             "the error must name the directory it could not create: {message}"
         );
+    }
+
+    /// The `record` / `compile` / `instrument` command lines documented in
+    /// `docs/cli.md`: every option, both spellings, and the diagnostics a
+    /// malformed command line gets.
+    mod command_line {
+        use crate::{
+            parse_bool_flag, parse_build_options, parse_record_options, parse_root_mfa,
+            should_fall_back_to_legacy_alias, value_limit_env, BuildOptions, BuildParseResult,
+            OverflowPolicy, ParsedRecordCommand, RecordOptions, RecorderDiagnostic, TracerBackend,
+        };
+        use std::path::PathBuf;
+
+        fn strings(values: &[&str]) -> Vec<String> {
+            values.iter().map(|value| value.to_string()).collect()
+        }
+
+        fn paths(values: &[&str]) -> Vec<PathBuf> {
+            values.iter().map(PathBuf::from).collect()
+        }
+
+        fn record(values: &[&str]) -> RecordOptions {
+            match parse_record_options(strings(values)) {
+                Ok(ParsedRecordCommand::Record(options)) => *options,
+                Ok(_) => panic!("{values:?} must parse as a recording"),
+                Err(error) => panic!("{values:?} was rejected: {}", error.message),
+            }
+        }
+
+        fn record_error(values: &[&str]) -> RecorderDiagnostic {
+            match parse_record_options(strings(values)) {
+                Ok(_) => panic!("{values:?} must be rejected"),
+                Err(error) => error,
+            }
+        }
+
+        fn build(values: &[&str]) -> BuildOptions {
+            match parse_build_options(strings(values)) {
+                Ok(BuildParseResult::Build(options)) => options,
+                Ok(_) => panic!("{values:?} must parse as a build"),
+                Err(error) => panic!("{values:?} was rejected: {}", error.message),
+            }
+        }
+
+        fn build_error(values: &[&str]) -> RecorderDiagnostic {
+            match parse_build_options(strings(values)) {
+                Ok(_) => panic!("{values:?} must be rejected"),
+                Err(error) => error,
+            }
+        }
+
+        fn assert_invalid(error: &RecorderDiagnostic, mentions: &str) {
+            assert_eq!(error.code, "invalid_arguments", "{}", error.message);
+            assert!(
+                error.message.contains(mentions),
+                "the diagnostic must mention {mentions}: {}",
+                error.message
+            );
+        }
+
+        fn assert_all_record_options(options: &RecordOptions) {
+            assert_eq!(options.out_dir, PathBuf::from("/tmp/ct-out"));
+            assert_eq!(options.build_dir, Some(PathBuf::from("/tmp/ct-build")));
+            assert_eq!(options.source_dirs, paths(&["src", "lib"]));
+            assert_eq!(options.source_maps, paths(&["maps/one.json", "maps"]));
+            assert_eq!(
+                options.include_modules,
+                strings(&["Elixir.MyApp.Server", "my_app_server"])
+            );
+            assert_eq!(
+                options.exclude_modules,
+                strings(&["Elixir.Logger.Config", "noisy"])
+            );
+            let root = options.root_mfa.as_ref().expect("--root-mfa is kept");
+            assert_eq!(
+                (root.module.as_str(), root.function.as_str(), root.arity),
+                ("canonical_flow", "main", 2)
+            );
+            assert!(!options.capture_messages);
+            assert_eq!(options.tracer_backend, TracerBackend::Native);
+            assert_eq!(options.tracer_queue_limit, Some(16));
+            assert_eq!(options.tracer_overflow_policy, Some(OverflowPolicy::Drop));
+            assert_eq!(options.target, strings(&["erl", "-noshell"]));
+        }
+
+        #[test]
+        fn record_accepts_every_documented_option_with_a_separate_value() {
+            let options = record(&[
+                "--out-dir",
+                "/tmp/ct-out",
+                "--build-dir",
+                "/tmp/ct-build",
+                "--source-dir",
+                "src",
+                "--source-dir",
+                "lib",
+                "--source-map",
+                "maps/one.json",
+                "--source-map",
+                "maps",
+                "--include-module",
+                "Elixir.MyApp.Server",
+                "--include-module",
+                "my_app_server",
+                "--exclude-module",
+                "Elixir.Logger.Config",
+                "--exclude-module",
+                "noisy",
+                "--root-mfa",
+                "canonical_flow:main/2",
+                "--capture-messages",
+                "false",
+                "--value-max-depth",
+                "3",
+                "--value-max-sequence-items",
+                "4",
+                "--value-max-binary-bytes",
+                "5",
+                "--value-max-map-pairs",
+                "6",
+                "--value-max-string-bytes",
+                "7",
+                "--tracer-backend",
+                "native",
+                "--tracer-queue-limit",
+                "16",
+                "--tracer-overflow-policy",
+                "drop",
+                "--",
+                "erl",
+                "-noshell",
+            ]);
+            assert_all_record_options(&options);
+            let limits = &options.value_limits;
+            assert_eq!(
+                (
+                    limits.max_depth,
+                    limits.max_sequence_items,
+                    limits.max_binary_bytes,
+                    limits.max_map_pairs,
+                    limits.max_string_bytes,
+                ),
+                (Some(3), Some(4), Some(5), Some(6), Some(7))
+            );
+        }
+
+        #[test]
+        fn record_accepts_the_equals_spelling_of_path_and_choice_options() {
+            let options = record(&[
+                "--out-dir=/tmp/ct-out",
+                "--build-dir=/tmp/ct-build",
+                "--source-dir=src",
+                "--source-dir=lib",
+                "--source-map=maps/one.json",
+                "--source-map=maps",
+                "--include-module=Elixir.MyApp.Server",
+                "--include-module=my_app_server",
+                "--exclude-module=Elixir.Logger.Config",
+                "--exclude-module=noisy",
+                "--root-mfa=canonical_flow:main/2",
+                "--capture-messages=false",
+                "--tracer-backend=native",
+                "--tracer-queue-limit=16",
+                "--tracer-overflow-policy=drop",
+                "--",
+                "erl",
+                "-noshell",
+            ]);
+            assert_all_record_options(&options);
+        }
+
+        #[test]
+        fn record_accepts_the_short_out_dir_flag_and_the_default_choices() {
+            let options = record(&[
+                "-o",
+                "/tmp/ct-short",
+                "--capture-messages",
+                "on",
+                "--",
+                "sh",
+            ]);
+            assert_eq!(options.out_dir, PathBuf::from("/tmp/ct-short"));
+            assert!(options.capture_messages);
+            let options = record(&[
+                "--tracer-backend",
+                "process",
+                "--tracer-overflow-policy",
+                "block",
+                "--",
+                "sh",
+            ]);
+            assert_eq!(options.tracer_backend, TracerBackend::Process);
+            assert_eq!(options.tracer_overflow_policy, Some(OverflowPolicy::Block));
+            let options = record(&["--tracer-backend=process", "--", "sh"]);
+            assert_eq!(options.tracer_backend, TracerBackend::Process);
+        }
+
+        /// `docs/cli.md` lists `--include-app APP` / `--exclude-app APP` as
+        /// repeatable `record` options, and `docs/module-filters.md` records
+        /// a Mix program with them. Both spellings accumulate in order, the
+        /// launch command is left alone, and a missing name is diagnosed.
+        #[test]
+        fn record_accepts_the_documented_app_filters() {
+            let options = record(&[
+                "--out-dir",
+                "ct-traces",
+                "--include-app",
+                "my_app",
+                "--include-app=my_app_web",
+                "--exclude-app",
+                "my_app_admin",
+                "--exclude-app=my_app_legacy",
+                "--",
+                "mix",
+                "run",
+                "-e",
+                "MyApp.main()",
+            ]);
+            assert_eq!(options.include_apps, strings(&["my_app", "my_app_web"]));
+            assert_eq!(
+                options.exclude_apps,
+                strings(&["my_app_admin", "my_app_legacy"])
+            );
+            assert_eq!(
+                options.target,
+                strings(&["mix", "run", "-e", "MyApp.main()"])
+            );
+            for flag in ["--include-app", "--exclude-app"] {
+                let error = record_error(&[flag]);
+                assert_invalid(&error, flag);
+                assert_invalid(&error, "requires an application name");
+            }
+        }
+
+        #[test]
+        fn record_options_that_take_a_value_reject_a_missing_value() {
+            for flag in [
+                "-o",
+                "--out-dir",
+                "--build-dir",
+                "--source-dir",
+                "--source-map",
+                "--include-module",
+                "--exclude-module",
+                "--root-mfa",
+                "--capture-messages",
+                "--value-max-depth",
+                "--value-max-sequence-items",
+                "--value-max-binary-bytes",
+                "--value-max-map-pairs",
+                "--value-max-string-bytes",
+                "--tracer-backend",
+                "--tracer-queue-limit",
+                "--tracer-overflow-policy",
+            ] {
+                assert_invalid(&record_error(&[flag]), flag);
+            }
+        }
+
+        #[test]
+        fn record_rejects_malformed_option_values() {
+            for (args, mentions) in [
+                (vec!["--capture-messages", "maybe", "--", "sh"], "maybe"),
+                (vec!["--capture-messages=maybe", "--", "sh"], "maybe"),
+                (
+                    vec!["--value-max-depth", "-1", "--", "sh"],
+                    "--value-max-depth",
+                ),
+                (
+                    vec!["--value-max-sequence-items", "many", "--", "sh"],
+                    "--value-max-sequence-items",
+                ),
+                (vec!["--tracer-backend", "threads", "--", "sh"], "threads"),
+                (vec!["--tracer-backend=threads", "--", "sh"], "threads"),
+                (
+                    vec!["--tracer-overflow-policy", "spill", "--", "sh"],
+                    "spill",
+                ),
+                (vec!["--tracer-overflow-policy=spill", "--", "sh"], "spill"),
+                (vec!["--tracer-queue-limit", "lots", "--", "sh"], "lots"),
+                (vec!["--tracer-queue-limit=lots", "--", "sh"], "lots"),
+                (vec!["--tracer-queue-limit", "0", "--", "sh"], "> 0"),
+                (vec!["--tracer-queue-limit=0", "--", "sh"], "> 0"),
+                (
+                    vec!["--root-mfa", "canonical_flow", "--", "sh"],
+                    "canonical_flow",
+                ),
+                (vec!["--root-mfa=m:f/x", "--", "sh"], "m:f/x"),
+                (vec!["--no-such-option", "--", "sh"], "--no-such-option"),
+            ] {
+                assert_invalid(&record_error(&args), mentions);
+            }
+        }
+
+        #[test]
+        fn record_help_and_version_are_recognised_before_the_target_only() {
+            for flag in ["-h", "--help"] {
+                assert!(matches!(
+                    parse_record_options(strings(&["--out-dir", "/tmp/x", flag])),
+                    Ok(ParsedRecordCommand::Help)
+                ));
+            }
+            for flag in ["-V", "--version"] {
+                assert!(matches!(
+                    parse_record_options(strings(&[flag])),
+                    Ok(ParsedRecordCommand::Version)
+                ));
+            }
+            // After the separator they belong to the launch command.
+            let options = record(&["--", "erl", "--help", "-V"]);
+            assert_eq!(options.target, strings(&["erl", "--help", "-V"]));
+        }
+
+        #[test]
+        fn record_target_starts_at_the_first_non_option_argument() {
+            let options = record(&[
+                "--source-dir",
+                "src",
+                "mix",
+                "run",
+                "--out-dir",
+                "/tmp/ignored",
+                "-e",
+                "IO.puts(1)",
+            ]);
+            assert_eq!(options.source_dirs, paths(&["src"]));
+            assert_eq!(
+                options.target,
+                strings(&[
+                    "mix",
+                    "run",
+                    "--out-dir",
+                    "/tmp/ignored",
+                    "-e",
+                    "IO.puts(1)"
+                ])
+            );
+            assert_ne!(options.out_dir, PathBuf::from("/tmp/ignored"));
+        }
+
+        #[test]
+        fn boolean_options_accept_the_documented_spellings_only() {
+            for value in ["1", "true", "yes", "on"] {
+                assert!(parse_bool_flag(value).unwrap(), "{value} means true");
+            }
+            for value in ["0", "false", "no", "off"] {
+                assert!(!parse_bool_flag(value).unwrap(), "{value} means false");
+            }
+            for value in ["", "TRUE", "y", "2"] {
+                assert_invalid(&parse_bool_flag(value).unwrap_err(), "expected boolean");
+            }
+        }
+
+        #[test]
+        fn root_mfa_is_module_colon_function_slash_arity() {
+            let mfa = parse_root_mfa("my_app:'odd/name'/3").unwrap();
+            assert_eq!(
+                (mfa.module.as_str(), mfa.function.as_str(), mfa.arity),
+                ("my_app", "'odd/name'", 3)
+            );
+            for value in ["my_app", "my_app:main", "my_app:main/one", "my_app:main/-1"] {
+                assert_invalid(&parse_root_mfa(value).unwrap_err(), value);
+            }
+        }
+
+        /// `--tracer-*` and `--capture-messages` reach the runtime session
+        /// as its start options.
+        #[test]
+        fn tracer_settings_reach_the_runtime_session_options() {
+            let runtime_options = |values: &[&str]| {
+                let runtime = crate::RuntimeSession::prepare(&record(values)).unwrap();
+                crate::erlang_runtime_options(&runtime)
+            };
+            let native = runtime_options(&[
+                "--out-dir",
+                "/tmp/ct-tracer-options",
+                "--tracer-backend",
+                "native",
+                "--tracer-queue-limit",
+                "8",
+                "--tracer-overflow-policy",
+                "drop",
+                "--capture-messages",
+                "false",
+                "--",
+                "sh",
+            ]);
+            for term in [
+                "{tracer_backend,native}",
+                "{queue_limit,8}",
+                "{overflow_policy,drop}",
+                "{capture_messages,false}",
+            ] {
+                assert!(native.contains(term), "{term} missing from {native}");
+            }
+            let process = runtime_options(&[
+                "--out-dir",
+                "/tmp/ct-tracer-options",
+                "--tracer-backend",
+                "process",
+                "--tracer-overflow-policy",
+                "block",
+                "--",
+                "sh",
+            ]);
+            for term in ["{tracer_backend,process}", "{overflow_policy,block}"] {
+                assert!(process.contains(term), "{term} missing from {process}");
+            }
+            assert!(!process.contains("queue_limit"), "{process}");
+        }
+
+        /// The limits reach the term encoder through the environment
+        /// variables `codetracer_value_encoder.erl` reads.
+        #[test]
+        fn value_limits_are_exported_under_the_encoder_environment_names() {
+            let options = record(&[
+                "--value-max-depth",
+                "3",
+                "--value-max-sequence-items",
+                "4",
+                "--value-max-binary-bytes",
+                "5",
+                "--value-max-map-pairs",
+                "6",
+                "--value-max-string-bytes",
+                "7",
+                "--",
+                "sh",
+            ]);
+            let expected: Vec<(String, String)> = [
+                ("CODETRACER_ELIXIR_VALUE_MAX_DEPTH", "3"),
+                ("CODETRACER_ELIXIR_VALUE_MAX_SEQUENCE_ITEMS", "4"),
+                ("CODETRACER_ELIXIR_VALUE_MAX_BINARY_BYTES", "5"),
+                ("CODETRACER_ELIXIR_VALUE_MAX_MAP_PAIRS", "6"),
+                ("CODETRACER_ELIXIR_VALUE_MAX_STRING_BYTES", "7"),
+            ]
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect();
+            assert_eq!(value_limit_env(&options.value_limits), expected);
+            assert!(value_limit_env(&record(&["--", "sh"]).value_limits).is_empty());
+        }
+
+        #[test]
+        fn build_accepts_every_option_in_both_spellings() {
+            for args in [
+                vec![
+                    "--build-dir",
+                    "/tmp/ct-build",
+                    "--source-dir",
+                    "src",
+                    "--source-map",
+                    "maps",
+                    "--include-module",
+                    "kept",
+                    "--exclude-module",
+                    "dropped",
+                    "lib",
+                ],
+                vec![
+                    "--build-dir=/tmp/ct-build",
+                    "--source-dir=src",
+                    "--source-map=maps",
+                    "--include-module=kept",
+                    "--exclude-module=dropped",
+                    "lib",
+                ],
+            ] {
+                let options = build(&args);
+                assert_eq!(options.build_dir, PathBuf::from("/tmp/ct-build"));
+                assert_eq!(options.source_dirs, paths(&["src", "lib"]), "{args:?}");
+                assert_eq!(options.source_maps, paths(&["maps"]));
+                assert_eq!(options.include_modules, strings(&["kept"]));
+                assert_eq!(options.exclude_modules, strings(&["dropped"]));
+                assert!(options.target_command.is_none());
+            }
+        }
+
+        #[test]
+        fn build_defaults_and_rejections() {
+            assert_eq!(
+                build(&["--source-dir", "src"]).build_dir,
+                PathBuf::from("_codetracer")
+                    .join("beam-recorder")
+                    .join("standalone")
+            );
+            assert_invalid(&build_error(&[]), "--source-dir");
+            assert_invalid(&build_error(&["--build-dir", "/tmp/b"]), "--source-dir");
+            assert_invalid(
+                &build_error(&["--source-dir", "src", "--", "erl"]),
+                "do not execute target commands",
+            );
+            assert_invalid(&build_error(&["--source-dir", "src", "--bogus"]), "--bogus");
+            for flag in [
+                "--build-dir",
+                "--source-dir",
+                "--source-map",
+                "--include-module",
+                "--exclude-module",
+            ] {
+                assert_invalid(&build_error(&["--source-dir", "src", flag]), flag);
+            }
+            for flag in ["-h", "--help"] {
+                assert!(matches!(
+                    parse_build_options(strings(&[flag])),
+                    Ok(BuildParseResult::Help)
+                ));
+            }
+            for flag in ["-V", "--version"] {
+                assert!(matches!(
+                    parse_build_options(strings(&[flag])),
+                    Ok(BuildParseResult::Version)
+                ));
+            }
+        }
+
+        /// `compile -- <command>` without build options is the legacy alias
+        /// for `record`; a command line that names a build option is a
+        /// build command line and keeps its own diagnostic.
+        #[test]
+        fn only_a_build_free_command_line_with_a_target_falls_back_to_record() {
+            let invalid = RecorderDiagnostic::invalid_arguments("x");
+            let fallback =
+                |args: &[&str]| should_fall_back_to_legacy_alias(&strings(args), &invalid);
+            assert!(fallback(&["--out-dir", "/tmp/t", "--", "erl"]));
+            assert!(!fallback(&["--out-dir", "/tmp/t"]));
+            for build_flag in [
+                &["--source-dir", "src"][..],
+                &["--source-dir=src"][..],
+                &["--build-dir", "b"][..],
+                &["--build-dir=b"][..],
+            ] {
+                let mut args = build_flag.to_vec();
+                args.extend(["--", "erl"]);
+                assert!(!fallback(&args), "{args:?} is a build command line");
+            }
+            assert!(!should_fall_back_to_legacy_alias(
+                &strings(&["--", "erl"]),
+                &RecorderDiagnostic::missing_target()
+            ));
+        }
+    }
+
+    /// `--include-module` / `--exclude-module` (`docs/module-filters.md`) and
+    /// the source scan that finds the functions a recording traces.
+    mod module_selection {
+        use crate::{
+            discover_trace_functions, erlang_module_name, filter_source_paths_for_modules,
+            is_build_manifest, is_elixir_source, is_erlang_source, is_source_file,
+            manifest_id_for_module, module_selected, project_relative_path, safe_filename,
+            stable_id, trace_copy_path, BuildFilterError, ModuleSelection, TraceFunctionSpec,
+        };
+        use std::fs;
+        use std::path::{Path, PathBuf};
+
+        fn selection(include: &[&str], exclude: &[&str]) -> ModuleSelection {
+            ModuleSelection {
+                include_modules: include.iter().map(|value| value.to_string()).collect(),
+                exclude_modules: exclude.iter().map(|value| value.to_string()).collect(),
+            }
+        }
+
+        fn scratch_dir(label: &str) -> PathBuf {
+            let dir = std::env::temp_dir().join(format!(
+                "ct-beam-{label}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            dir
+        }
+
+        fn write(dir: &Path, name: &str, text: &str) -> PathBuf {
+            let path = dir.join(name);
+            fs::write(&path, text).unwrap();
+            path
+        }
+
+        fn filtered(
+            paths: &[PathBuf],
+            include: &[&str],
+            exclude: &[&str],
+        ) -> Result<Vec<PathBuf>, BuildFilterError> {
+            filter_source_paths_for_modules(paths, &selection(include, exclude))
+        }
+
+        #[test]
+        fn without_filters_every_module_is_recorded() {
+            let all = selection(&[], &[]);
+            for module in ["my_app_server", "Elixir.MyApp.Server", ""] {
+                assert!(module_selected(module, &all), "{module} must be recorded");
+            }
+        }
+
+        #[test]
+        fn include_and_exclude_lists_name_modules_exactly() {
+            let only_server = selection(&["Elixir.MyApp.Server", "my_app_server"], &[]);
+            assert!(module_selected("Elixir.MyApp.Server", &only_server));
+            assert!(module_selected("my_app_server", &only_server));
+            for other in [
+                "Elixir.MyApp",
+                "Elixir.MyApp.Server.Worker",
+                "my_app",
+                "my_app_server_sup",
+                "my_app_serve",
+                "y_app_server",
+            ] {
+                assert!(
+                    !module_selected(other, &only_server),
+                    "{other} is not in the include list"
+                );
+            }
+
+            let without_logger = selection(&[], &["Elixir.Logger.Config"]);
+            assert!(!module_selected("Elixir.Logger.Config", &without_logger));
+            assert!(module_selected("Elixir.Logger", &without_logger));
+            assert!(module_selected(
+                "Elixir.Logger.Config.Extra",
+                &without_logger
+            ));
+        }
+
+        #[test]
+        fn an_excluded_module_stays_out_even_when_included() {
+            let both = selection(&["my_app", "my_app_server"], &["my_app_server"]);
+            assert!(module_selected("my_app", &both));
+            assert!(!module_selected("my_app_server", &both));
+        }
+
+        #[test]
+        fn source_filters_select_erlang_files_by_their_module_attribute() {
+            let dir = scratch_dir("module-filter");
+            let alpha = write(&dir, "alpha_file.erl", "%% alpha\n-module(alpha).\n");
+            let beta = write(&dir, "b.erl", "  -module('beta').\n-export([]).\n");
+            let notes = write(&dir, "notes.ex", "defmodule Notes do\nend\n");
+            let paths = vec![alpha.clone(), beta.clone(), notes.clone()];
+
+            let Ok(unfiltered) = filtered(&paths, &[], &[]) else {
+                panic!("no filters keeps every source");
+            };
+            assert_eq!(unfiltered, paths);
+            let Ok(included) = filtered(&paths, &["alpha"], &[]) else {
+                panic!("alpha is a discovered module");
+            };
+            assert_eq!(included, vec![alpha.clone(), notes.clone()]);
+            let Ok(excluded) = filtered(&paths, &[], &["alpha"]) else {
+                panic!("beta remains after excluding alpha");
+            };
+            assert_eq!(excluded, vec![beta.clone(), notes.clone()]);
+
+            match filtered(&paths, &["gamma"], &[]) {
+                Err(BuildFilterError::Mismatch(detail)) => {
+                    assert!(
+                        detail.contains("gamma")
+                            && detail.contains("alpha")
+                            && detail.contains("beta"),
+                        "the mismatch names the filter and what was discovered: {detail}"
+                    );
+                }
+                _ => panic!("a filter that selects no Erlang module is an error"),
+            }
+
+            let headless = write(&dir, "headless.erl", "-export([]).\n");
+            match filtered(std::slice::from_ref(&headless), &["alpha"], &[]) {
+                Err(BuildFilterError::Io(error)) => {
+                    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+                    assert!(error.to_string().contains("headless.erl"), "{error}");
+                }
+                _ => panic!("an Erlang source without -module cannot be filtered"),
+            }
+            assert_eq!(erlang_module_name(&beta).unwrap(), "beta");
+            fs::remove_dir_all(dir).unwrap();
+        }
+
+        fn summary(functions: &[TraceFunctionSpec]) -> Vec<(String, String, u32, i64)> {
+            functions
+                .iter()
+                .map(|function| {
+                    (
+                        function.module.clone(),
+                        function.function.clone(),
+                        function.arity,
+                        function.line,
+                    )
+                })
+                .collect()
+        }
+
+        fn owned(rows: &[(&str, &str, u32, i64)]) -> Vec<(String, String, u32, i64)> {
+            rows.iter()
+                .map(|(module, function, arity, line)| {
+                    (module.to_string(), function.to_string(), *arity, *line)
+                })
+                .collect()
+        }
+
+        #[test]
+        fn erlang_function_clauses_are_discovered_with_their_arity_and_line() {
+            let dir = scratch_dir("erlang-functions");
+            let source = write(
+                &dir,
+                "shapes.erl",
+                "-module(shapes).\n\
+                 %% area() -> commented out.\n\
+                 -export([zero/0, add/2, fact/1]).\n\
+                 -spec add(integer(), integer()) -> integer().\n\
+                 \n\
+                 zero() -> 0.\n\
+                 add(A, B) ->\n\
+                 \x20   Fun = fun(X) -> X end,\n\
+                 \x20   erlang:display(A),\n\
+                 \x20   Fun(A + B).\n\
+                 fact(0) -> 1;\n\
+                 fact(N) -> N * fact(N - 1).\n\
+                 'quoted'(X) -> X.\n",
+            );
+            let functions =
+                discover_trace_functions(&dir, &[source.clone(), source.clone()], &[]).unwrap();
+            assert_eq!(
+                summary(&functions),
+                owned(&[
+                    ("shapes", "add", 2, 7),
+                    ("shapes", "fact", 1, 11),
+                    ("shapes", "fact", 1, 12),
+                    ("shapes", "quoted", 1, 13),
+                    ("shapes", "zero", 0, 6),
+                ])
+            );
+            for function in &functions {
+                assert_eq!(function.kind, "erlang");
+                assert_eq!(function.manifest_id, manifest_id_for_module("shapes"));
+                assert_ne!(function.location_id, function.clause_id);
+            }
+            fs::remove_dir_all(dir).unwrap();
+        }
+
+        #[test]
+        fn elixir_definitions_are_discovered_under_their_module() {
+            let dir = scratch_dir("elixir-functions");
+            let source = write(
+                &dir,
+                "math.ex",
+                "def stray(a), do: a\n\
+                 defmodule MyApp.Math do\n\
+                 \x20 def add(a, b), do: a + b\n\
+                 \x20 defp helper do\n\
+                 \x20   :ok\n\
+                 \x20 end\n\
+                 \x20 def zero(), do: 0\n\
+                 \x20 def save!(record), do: record\n\
+                 end\n",
+            );
+            let ignored = write(&dir, "README.md", "def readme(a), do: a\n");
+            let functions = discover_trace_functions(&dir, &[source, ignored], &[]).unwrap();
+            assert_eq!(
+                summary(&functions),
+                owned(&[
+                    ("Elixir.MyApp.Math", "add", 2, 3),
+                    ("Elixir.MyApp.Math", "helper", 0, 4),
+                    ("Elixir.MyApp.Math", "save!", 1, 8),
+                    ("Elixir.MyApp.Math", "zero", 0, 7),
+                ])
+            );
+            assert!(functions.iter().all(|function| function.kind == "elixir"));
+            assert!(functions
+                .iter()
+                .all(|function| function.manifest_id == "beam-manifest-v1:Elixir.MyApp.Math"));
+            fs::remove_dir_all(dir).unwrap();
+        }
+
+        #[test]
+        fn source_kinds_and_build_manifests_are_told_apart_by_file_name() {
+            for name in ["lib/app.ex", "script.exs"] {
+                assert!(is_elixir_source(Path::new(name)), "{name} is Elixir");
+                assert!(!is_erlang_source(Path::new(name)), "{name} is not Erlang");
+            }
+            assert!(is_erlang_source(Path::new("src/app.erl")));
+            for name in ["src/app.hrl", "src/app.beam", "README"] {
+                assert!(!is_erlang_source(Path::new(name)), "{name} is not compiled");
+                assert!(!is_elixir_source(Path::new(name)), "{name} is not Elixir");
+            }
+            for name in ["mix.exs", "/project/REBAR.CONFIG", "Makefile"] {
+                assert!(
+                    is_build_manifest(Path::new(name)),
+                    "{name} is a build manifest"
+                );
+            }
+            for name in [
+                "main.exs",
+                "src/app.erl",
+                "rebar.config.script",
+                "Makefile.am",
+            ] {
+                assert!(
+                    !is_build_manifest(Path::new(name)),
+                    "{name} is a program source"
+                );
+            }
+        }
+
+        #[test]
+        fn sources_are_copied_under_files_relative_to_the_source_root() {
+            let root = Path::new("/project");
+            let source = Path::new("/project/src/app.erl");
+            assert_eq!(project_relative_path(root, source), "src/app.erl");
+            assert_eq!(trace_copy_path(root, source), "files/src/app.erl");
+            assert_eq!(
+                project_relative_path(root, Path::new("/elsewhere/app.erl")),
+                "/elsewhere/app.erl"
+            );
+        }
+
+        #[test]
+        fn only_beam_source_files_are_scanned() {
+            for name in ["a.ex", "a.exs", "a.erl", "a.hrl"] {
+                assert!(is_source_file(Path::new(name)), "{name} is a BEAM source");
+            }
+            for name in ["a.beam", "a.md", "rebar.config", "mix.lock"] {
+                assert!(
+                    !is_source_file(Path::new(name)),
+                    "{name} is not a BEAM source"
+                );
+            }
+        }
+
+        #[test]
+        fn manifest_file_names_keep_module_names_readable() {
+            assert_eq!(safe_filename("Elixir.MyApp.Server"), "Elixir.MyApp.Server");
+            assert_eq!(safe_filename("my_app-1"), "my_app-1");
+            assert_eq!(safe_filename("a/b c:d"), "a_b_c_d");
+        }
+
+        #[test]
+        fn location_ids_are_stable_and_never_zero() {
+            // 32-bit FNV-1a: ids written to manifests do not change between
+            // recorder runs or releases.
+            assert_eq!(stable_id(""), 0x811c_9dc5);
+            assert_eq!(stable_id("a"), 0xe40c_292c);
+            assert_eq!(stable_id("foobar"), 0xbf9c_f968);
+            assert_ne!(stable_id("x:location:1"), stable_id("x:location:2"));
+        }
+    }
+
+    /// How a launch command (`docs/launch-targets.md`) is classified and
+    /// rewritten so that the recording session brackets the entry point.
+    mod launch_command {
+        use crate::{
+            decode_hex, elixir_charlist, elixir_string, erlang_atom, erlang_string,
+            erlang_string_list, erlang_string_vec, extract_erl_start_function, optional_u32_erlang,
+            remove_erl_init_stop, remove_root_mfa_start, target_program_name, type_kind_from_name,
+            RootMfa,
+        };
+        use codetracer_trace_types::TypeKind;
+        use std::path::PathBuf;
+
+        fn strings(values: &[&str]) -> Vec<String> {
+            values.iter().map(|value| value.to_string()).collect()
+        }
+
+        #[test]
+        fn launcher_names_drop_directories_and_windows_suffixes() {
+            for (command, name) in [
+                ("/usr/lib/erlang/bin/erl", "erl"),
+                ("mix.bat", "mix"),
+                ("ELIXIR.CMD", "ELIXIR"),
+                ("escript.Exe", "escript"),
+                ("rebar3", "rebar3"),
+                // A bare suffix is a file name, not a suffix on an empty stem.
+                (".exe", ".exe"),
+                ("erl.sh", "erl.sh"),
+            ] {
+                assert_eq!(target_program_name(command), name, "{command}");
+            }
+        }
+
+        #[test]
+        fn erl_start_function_is_taken_from_the_first_non_init_s_flag() {
+            let mut args = strings(&[
+                "-noshell",
+                "-s",
+                "canonical_flow",
+                "main",
+                "-s",
+                "init",
+                "stop",
+            ]);
+            assert_eq!(
+                extract_erl_start_function(&mut args),
+                Some(("canonical_flow".to_string(), "main".to_string()))
+            );
+            assert_eq!(args, strings(&["-noshell", "-s", "init", "stop"]));
+
+            // `-s Module` alone calls Module:start().
+            let mut args = strings(&["-s", "canonical_flow", "-noshell"]);
+            assert_eq!(
+                extract_erl_start_function(&mut args),
+                Some(("canonical_flow".to_string(), "start".to_string()))
+            );
+            assert_eq!(args, strings(&["-noshell"]));
+            let mut args = strings(&["-s", "canonical_flow"]);
+            assert_eq!(
+                extract_erl_start_function(&mut args),
+                Some(("canonical_flow".to_string(), "start".to_string()))
+            );
+            assert!(args.is_empty());
+
+            let mut args = strings(&["-s", "init", "stop", "-s", "app", "run", "-extra", "x"]);
+            assert_eq!(
+                extract_erl_start_function(&mut args),
+                Some(("app".to_string(), "run".to_string()))
+            );
+            assert_eq!(args, strings(&["-s", "init", "stop", "-extra", "x"]));
+
+            for unchanged in [
+                strings(&["-noshell", "-eval", "ok."]),
+                strings(&["-s", "init", "stop"]),
+                strings(&["-noshell", "-s"]),
+            ] {
+                let mut args = unchanged.clone();
+                assert_eq!(extract_erl_start_function(&mut args), None);
+                assert_eq!(args, unchanged);
+            }
+        }
+
+        #[test]
+        fn every_init_stop_is_removed_and_nothing_else() {
+            let mut args = strings(&["-s", "init", "stop", "-noshell", "-s", "init", "stop"]);
+            remove_erl_init_stop(&mut args);
+            assert_eq!(args, strings(&["-noshell"]));
+            let mut args = strings(&["-s", "init", "stop", "-s", "init", "stop"]);
+            remove_erl_init_stop(&mut args);
+            assert!(args.is_empty());
+            for unchanged in [
+                strings(&["-s", "init"]),
+                strings(&["-s", "init", "restart"]),
+                strings(&["-s", "app", "stop"]),
+                strings(&["-x", "init", "stop"]),
+                strings(&["-noshell", "-s", "init"]),
+            ] {
+                let mut args = unchanged.clone();
+                remove_erl_init_stop(&mut args);
+                assert_eq!(args, unchanged);
+            }
+        }
+
+        #[test]
+        fn the_root_mfa_start_flag_is_removed_once() {
+            let root = RootMfa {
+                module: "app".to_string(),
+                function: "main".to_string(),
+                arity: 0,
+            };
+            let mut args = strings(&["-noshell", "-s", "app", "main", "-s", "app", "other"]);
+            remove_root_mfa_start(&mut args, &root);
+            assert_eq!(args, strings(&["-noshell", "-s", "app", "other"]));
+            let mut args = strings(&["-s", "app", "-noshell"]);
+            remove_root_mfa_start(&mut args, &root);
+            assert_eq!(args, strings(&["-noshell"]));
+            let mut args = strings(&["-noshell", "-s", "app"]);
+            remove_root_mfa_start(&mut args, &root);
+            assert_eq!(args, strings(&["-noshell"]));
+            for unchanged in [
+                strings(&["-s", "other", "main"]),
+                strings(&["-x", "app", "main"]),
+                strings(&["-noshell", "-s"]),
+            ] {
+                let mut args = unchanged.clone();
+                remove_root_mfa_start(&mut args, &root);
+                assert_eq!(args, unchanged);
+            }
+        }
+
+        #[test]
+        fn generated_literals_quote_names_and_paths() {
+            assert_eq!(erlang_atom("__info__"), "'__info__'");
+            assert_eq!(erlang_atom(r"it's\here"), r"'it\'s\\here'");
+            assert_eq!(erlang_string(r#"C:\a "b""#), r#""C:\\a \"b\"""#);
+            assert_eq!(elixir_string(r#"C:\a "b""#), r#""C:\\a \"b\"""#);
+            assert_eq!(elixir_charlist(r#"C:\a "b""#), r#"~c"C:\\a \"b\"""#);
+            assert_eq!(optional_u32_erlang(Some(7)), "7");
+            assert_eq!(optional_u32_erlang(None), "undefined");
+            assert_eq!(
+                erlang_string_list(&[PathBuf::from("/a/x.erl"), PathBuf::from(r#"b"c"#)]),
+                r#"["/a/x.erl","b\"c"]"#
+            );
+            assert_eq!(erlang_string_list(&[]), "[]");
+            assert_eq!(
+                erlang_string_vec(&strings(&["m.json", r"C:\m.json"])),
+                r#"["m.json","C:\\m.json"]"#
+            );
+            assert_eq!(erlang_string_vec(&[]), "[]");
+        }
+
+        #[test]
+        fn big_integer_bytes_are_decoded_from_hex() {
+            assert_eq!(decode_hex("").unwrap(), Vec::<u8>::new());
+            assert_eq!(
+                decode_hex("00ff10Ab").unwrap(),
+                vec![0x00, 0xff, 0x10, 0xab]
+            );
+            assert!(decode_hex("abc").unwrap_err().contains("odd length"));
+            assert!(decode_hex("zz").unwrap_err().contains("invalid hex byte"));
+        }
+
+        #[test]
+        fn encoder_type_kinds_map_onto_trace_type_kinds() {
+            for (name, kind) in [
+                ("Seq", TypeKind::Seq),
+                ("Set", TypeKind::Set),
+                ("Array", TypeKind::Array),
+                ("Struct", TypeKind::Struct),
+                ("Int", TypeKind::Int),
+                ("Float", TypeKind::Float),
+                ("String", TypeKind::String),
+                ("Char", TypeKind::Char),
+                ("Bool", TypeKind::Bool),
+                ("Ref", TypeKind::Ref),
+                ("Raw", TypeKind::Raw),
+                ("TableKind", TypeKind::TableKind),
+                ("FunctionKind", TypeKind::FunctionKind),
+                ("Tuple", TypeKind::Tuple),
+                ("None", TypeKind::None),
+                ("NonExpanded", TypeKind::NonExpanded),
+                ("Error", TypeKind::Error),
+                ("Any", TypeKind::Any),
+            ] {
+                assert_eq!(type_kind_from_name(name), Some(kind), "{name}");
+            }
+            for unknown in ["", "int", "Map", "Variant"] {
+                assert_eq!(type_kind_from_name(unknown), None, "{unknown}");
+            }
+        }
     }
 }

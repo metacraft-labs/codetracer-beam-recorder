@@ -4100,6 +4100,67 @@ fn e2e_mix_records_umbrella_project() {
     );
 }
 
+/// `docs/module-filters.md`: `codetracer-beam-recorder record --include-app
+/// APP -- mix run -e …` records only the named applications of the Mix
+/// project, and `--exclude-app APP` leaves the named one out, as `mix
+/// codetracer.record` does with the same flags.
+#[test]
+fn e2e_record_mix_target_honours_app_filters() {
+    let fixture_dir = repo_root().join("test-programs/elixir/umbrella_app");
+    for (label, filter) in [
+        (
+            "m12-umbrella-include-app",
+            ["--include-app", "umbrella_core"],
+        ),
+        (
+            "m12-umbrella-exclude-app",
+            ["--exclude-app", "umbrella_extra"],
+        ),
+    ] {
+        let tmp = temp_dir(label);
+        let out_dir = tmp.join("trace");
+        let mix_build_root = tmp.join("mix-build");
+        compile_elixir_fixture(&fixture_dir, &mix_build_root);
+
+        let output = clean_recorder_command()
+            .args(["record", "--out-dir", out_dir.to_str().unwrap()])
+            .args(filter)
+            .args([
+                "--",
+                "mix",
+                "run",
+                "--no-compile",
+                "-e",
+                "UmbrellaCore.main()",
+            ])
+            .current_dir(&fixture_dir)
+            .env("MIX_ENV", "test")
+            .env("MIX_BUILD_ROOT", &mix_build_root)
+            .env("TMPDIR", tmp.to_str().unwrap())
+            .output()
+            .expect("record the umbrella project with the standalone CLI");
+        assert_success(&output, &format!("record {filter:?} -- mix run"));
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("umbrella-core:42"),
+            "{}",
+            output_text(&output)
+        );
+
+        let modules = manifest_jsons(&out_dir)
+            .iter()
+            .map(|manifest| manifest["module"]["name"].clone())
+            .collect::<Vec<_>>();
+        assert!(
+            modules.iter().any(|name| name == "Elixir.UmbrellaCore"),
+            "{filter:?} keeps umbrella_core: {modules:?}"
+        );
+        assert!(
+            !modules.iter().any(|name| name == "Elixir.UmbrellaExtra"),
+            "{filter:?} leaves umbrella_extra out: {modules:?}"
+        );
+    }
+}
+
 #[test]
 fn e2e_elixir_macro_source_mapping_real_trace() {
     let recorded =
