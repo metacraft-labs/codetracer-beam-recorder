@@ -5020,7 +5020,12 @@ fn take_identifier(text: &str) -> String {
     text.trim_start()
         .chars()
         .take_while(|ch| {
-            ch.is_alphanumeric() || *ch == '_' || *ch == '.' || *ch == ':' || *ch == '!'
+            ch.is_alphanumeric()
+                || *ch == '_'
+                || *ch == '.'
+                || *ch == ':'
+                || *ch == '!'
+                || *ch == '?'
         })
         .collect()
 }
@@ -7668,6 +7673,46 @@ mod tests {
             assert!(functions
                 .iter()
                 .all(|function| function.manifest_id == "beam-manifest-v1:Elixir.MyApp.Math"));
+            fs::remove_dir_all(dir).unwrap();
+        }
+
+        /// The `?` ends the name of an Elixir function: `def valid?()` defines
+        /// `valid?/0`, and that is the MFA the trace pattern must name.
+        #[test]
+        fn elixir_predicate_names_keep_their_trailing_question_mark() {
+            let dir = scratch_dir("elixir-predicates");
+            let source = write(
+                &dir,
+                "record.ex",
+                "defmodule MyApp.Record do\n\
+                 \x20 def valid?(), do: true\n\
+                 \x20 def valid?(record), do: record != nil\n\
+                 \x20 defp blank? do\n\
+                 \x20   false\n\
+                 \x20 end\n\
+                 end\n",
+            );
+            let functions = discover_trace_functions(&dir, &[source], &[]).unwrap();
+            assert_eq!(
+                summary(&functions),
+                owned(&[
+                    ("Elixir.MyApp.Record", "blank?", 0, 4),
+                    ("Elixir.MyApp.Record", "valid?", 0, 2),
+                    ("Elixir.MyApp.Record", "valid?", 1, 3),
+                ])
+            );
+            let keys = functions
+                .iter()
+                .map(|function| function.function_key.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                keys,
+                [
+                    "Elixir.MyApp.Record.blank?/0",
+                    "Elixir.MyApp.Record.valid?/0",
+                    "Elixir.MyApp.Record.valid?/1",
+                ]
+            );
             fs::remove_dir_all(dir).unwrap();
         }
 
