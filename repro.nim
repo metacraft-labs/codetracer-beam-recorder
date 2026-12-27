@@ -160,6 +160,22 @@ proc pooledShell(command, pool: string; actionId = "";
 package codetracer_beam_recorder:
   defaultToolProvisioning "path"
 
+  # CI clones these siblings at the revisions this lock names, through
+  # setup-dev-env / clone-siblings: the two in .github/sibling-repos for
+  # the crate build and test suite (ci.yml), the launcher for the hex
+  # bundling smoke test (launcher-integration.yml), and codetracer and the
+  # VS Code extension for the cross-repo suites when no ref is dispatched
+  # (cross-repo-tests.yml). Cargo reaches the trace-format crates by path,
+  # not through a reprobuild edge, so they are pinned, not used. The
+  # launcher <-> recorder gate takes its siblings from codetracer's locks,
+  # not from this one.
+  pinned:
+    "codetracer"
+    "codetracer-launcher"
+    "codetracer-trace-format"
+    "codetracer-trace-format-nim"
+    "codetracer-vscode-extension"
+
   uses:
     # Rust toolchain — declared by version so the tarball-direct
     # provisioning entries in repro_dsl_stdlib/packages/cargo.nim /

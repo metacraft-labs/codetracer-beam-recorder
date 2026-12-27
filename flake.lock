@@ -197,11 +197,11 @@
     "codetracer-trace-format": {
       "flake": false,
       "locked": {
-        "lastModified": 1794195836,
-        "narHash": "sha256-LZ9XL027pi2DmLvOFPOlWAVr4iK6cXaD4n7mHPOfI6I=",
+        "lastModified": 1794778954,
+        "narHash": "sha256-r+O8Jdc+FksNGVAGqVrE9oHIPiabW+WN1YNRUxtzZOY=",
         "owner": "metacraft-labs",
         "repo": "codetracer-trace-format",
-        "rev": "096e3f5cb73f125390dc394957b3faaa958a3e93",
+        "rev": "2f01e602e70f69a04675293f3fa0d5bad9f196a1",
         "type": "github"
       },
       "original": {
@@ -214,11 +214,11 @@
     "codetracer-trace-format-nim": {
       "flake": false,
       "locked": {
-        "lastModified": 1794404852,
-        "narHash": "sha256-tCM4iOit2zNMi8e4BS9RxdLQMtA5+L/T9G19dCBezUQ=",
+        "lastModified": 1794992562,
+        "narHash": "sha256-pRsdnbkAQxaxdukDnjquIgXoIP0OSnV7s/pSKOWuMWc=",
         "owner": "metacraft-labs",
         "repo": "codetracer-trace-format-nim",
-        "rev": "30bf1a17decefeadb23606bb8c1af5fe56a5d264",
+        "rev": "3e50ca3f2bf6316e8f764952a84078cf59b11023",
         "type": "github"
       },
       "original": {
