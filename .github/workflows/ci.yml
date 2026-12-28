@@ -269,20 +269,11 @@ jobs:
             rebar3-attr: "nixpkgs#beam.packages.erlang_27.rebar3"
     steps:
       - uses: actions/checkout@v4
-      - name: Generate CI token
-        id: app-token
-        uses: actions/create-github-app-token@v1
-        with:
-          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
-          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
-          owner: metacraft-labs
       # This leg deliberately avoids the dev shell, so it takes the siblings
       # from clone-siblings directly rather than through setup-dev-env: the
       # same lock-pinned revisions, to ../<name>, with no Nix env attached.
       - name: Clone lock-pinned siblings
         uses: metacraft-labs/metacraft-github-actions/clone-siblings@dev
-        with:
-          gh-token: ${{ steps.app-token.outputs.token }}
       # `[self-hosted, linux, x64]` also matches garm-* ephemeral runners,
       # whose job PATH carries no `nix` until it is provisioned ("nix: command
       # not found" on every leg that landed there). The shared setup-nix
