@@ -41,6 +41,7 @@ concurrency:
 
 jobs:
   wdio-integration:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, linux, x64]
 
     steps:
@@ -63,7 +64,7 @@ jobs:
             codetracer-trace-format
             codetracer-trace-format-nim
 
-      - name: Fetch the flake inputs later steps evaluate, while the token is valid
+      - name: Fetch the flake inputs later steps evaluate
         # The extension's dev shell and this recorder's dev shell are first
         # evaluated after `Build codetracer`. Every input of both flakes is
         # public, so this needs no token; fetching them now means those
@@ -222,5 +223,5 @@ jobs:
           endpoint: ${{ vars.MCL_S3_ARTIFACTS_ENDPOINT }}
           bucket: ${{ vars.MCL_S3_ARTIFACTS_BUCKET }}
           region: ${{ vars.MCL_S3_ARTIFACTS_REGION }}
-          access-key-id: ${{ secrets.MCL_S3_ARTIFACTS_ACCESS_KEY_ID }}
-          secret-access-key: ${{ secrets.MCL_S3_ARTIFACTS_SECRET_ACCESS_KEY }}
+          access-key-id: ${{ github.event_name != 'pull_request' && secrets.MCL_S3_ARTIFACTS_ACCESS_KEY_ID || '' }}
+          secret-access-key: ${{ github.event_name != 'pull_request' && secrets.MCL_S3_ARTIFACTS_SECRET_ACCESS_KEY || '' }}
