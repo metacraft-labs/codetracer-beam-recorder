@@ -6628,6 +6628,293 @@ fn e2e_cli_capture_messages_switch_and_value_limits() {
     ));
 }
 
+fn sidecar_map_struct<'a>(binds: &'a [Value], name: &str) -> &'a Value {
+    sidecar_binding_values(binds, name)
+        .into_iter()
+        .find(|value| value["kind"] == "map_struct")
+        .unwrap_or_else(|| panic!("missing sidecar map_struct binding for {name}: {binds:#?}"))
+}
+
+fn map_struct_field_names(value: &Value) -> Vec<String> {
+    value["fields"]
+        .as_array()
+        .unwrap_or_else(|| panic!("map_struct missing fields: {value:#?}"))
+        .iter()
+        .map(|field| {
+            field["name"]
+                .as_str()
+                .unwrap_or_else(|| panic!("map field missing name: {field:#?}"))
+                .to_string()
+        })
+        .collect()
+}
+
+fn compile_and_record_value_matrix(
+    tmp: &Path,
+    label: &str,
+    function: &str,
+    extra_record_args: &[&str],
+) -> (PathBuf, Output) {
+    let fixture = repo_root().join("test-programs/erlang/value_matrix");
+    let build_dir = tmp.join(format!("{label}-build"));
+    let out_dir = tmp.join(format!("{label}-trace"));
+    let compile = clean_recorder_command()
+        .args([
+            "compile",
+            "--build-dir",
+            build_dir.to_str().unwrap(),
+            "--source-dir",
+            fixture.to_str().unwrap(),
+        ])
+        .current_dir(&fixture)
+        .env("TMPDIR", tmp.to_str().unwrap())
+        .output()
+        .unwrap_or_else(|error| panic!("compile value_matrix for {function}: {error}"));
+    assert_eq!(compile.status.code(), Some(0), "{}", output_text(&compile));
+
+    let root_mfa = format!("value_matrix:{function}/0");
+    let mut command = clean_recorder_command();
+    command
+        .args([
+            "record",
+            "--out-dir",
+            out_dir.to_str().unwrap(),
+            "--build-dir",
+            build_dir.to_str().unwrap(),
+            "--root-mfa",
+            &root_mfa,
+        ])
+        .args(extra_record_args)
+        .args(["--", "erl", "-noshell"])
+        .current_dir(&fixture)
+        .env("TMPDIR", tmp.to_str().unwrap());
+    let recorded = command
+        .output()
+        .unwrap_or_else(|error| panic!("record value_matrix:{function}/0: {error}"));
+    (out_dir, recorded)
+}
+
+#[test]
+fn e2e_cli_map_pair_limit_marks_truncated_only_when_a_pair_is_omitted() {
+    let tmp = temp_dir("map-pair-limit");
+    let (out_dir, recorded) = compile_and_record_value_matrix(
+        &tmp,
+        "map-pairs-2",
+        "map_pair_limit",
+        &["--value-max-map-pairs", "2"],
+    );
+    assert_eq!(
+        recorded.status.code(),
+        Some(0),
+        "{}",
+        output_text(&recorded)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&recorded.stdout),
+        "map-pair-limit-ok\n"
+    );
+
+    let binds = sidecar_variable_binds(&out_dir);
+    let below = sidecar_map_struct(&binds, "BelowLimit");
+    let at_limit = sidecar_map_struct(&binds, "AtLimit");
+    let above = sidecar_map_struct(&binds, "AboveLimit");
+
+    assert_eq!(below["truncated"], false, "{below:#?}");
+    let below_fields = map_struct_field_names(below);
+    assert_eq!(below_fields, vec!["a".to_string()], "{below:#?}");
+    assert!(
+        !below_fields.iter().any(|name| name == "__truncated__"),
+        "{below:#?}"
+    );
+
+    // A map with exactly --value-max-map-pairs entries is complete: both
+    // pairs are written, truncated stays false, and __truncated__ is absent.
+    assert_eq!(at_limit["truncated"], false, "{at_limit:#?}");
+    let mut at_limit_fields = map_struct_field_names(at_limit);
+    at_limit_fields.sort();
+    assert_eq!(
+        at_limit_fields,
+        vec!["a".to_string(), "b".to_string()],
+        "{at_limit:#?}"
+    );
+    assert!(
+        at_limit["fields"]
+            .as_array()
+            .is_some_and(|fields| fields.iter().all(|field| {
+                field["name"] != "__truncated__" && field["value"]["kind"] != "truncated"
+            })),
+        "{at_limit:#?}"
+    );
+
+    assert_eq!(above["truncated"], true, "{above:#?}");
+    let above_fields = map_struct_field_names(above);
+    assert!(
+        above_fields.iter().any(|name| name == "__truncated__"),
+        "{above:#?}"
+    );
+    assert_eq!(
+        above_fields
+            .iter()
+            .filter(|name| name.as_str() != "__truncated__")
+            .count(),
+        2,
+        "{above:#?}"
+    );
+
+    let values = raw_ctfs_low_level_values(&out_dir, "erl.ct");
+    assert!(matches!(
+        find_named_value(&values, "AtLimit"),
+        ValueRecord::Struct { field_values, .. }
+            if field_values.len() == 2
+                && field_values.iter().all(|value| {
+                    !matches!(value, ValueRecord::Raw { r, .. } if r == "[truncated]")
+                })
+    ));
+    assert!(matches!(
+        find_named_value(&values, "BelowLimit"),
+        ValueRecord::Struct { field_values, .. } if field_values.len() == 1
+    ));
+    assert!(matches!(
+        find_named_value(&values, "AboveLimit"),
+        ValueRecord::Struct { field_values, .. }
+            if field_values.iter().any(|value| {
+                matches!(value, ValueRecord::Raw { r, .. } if r == "[truncated]")
+            })
+    ));
+
+    let (zero_out_dir, zero_recorded) = compile_and_record_value_matrix(
+        &tmp,
+        "map-pairs-0",
+        "map_pair_limit",
+        &["--value-max-map-pairs", "0"],
+    );
+    assert_eq!(
+        zero_recorded.status.code(),
+        Some(0),
+        "{}",
+        output_text(&zero_recorded)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&zero_recorded.stdout),
+        "map-pair-limit-ok\n"
+    );
+    let zero_binds = sidecar_variable_binds(&zero_out_dir);
+    let empty = sidecar_map_struct(&zero_binds, "EmptyMap");
+    let nonempty = sidecar_map_struct(&zero_binds, "BelowLimit");
+    assert_eq!(empty["truncated"], false, "{empty:#?}");
+    assert!(map_struct_field_names(empty).is_empty(), "{empty:#?}");
+    assert_eq!(nonempty["truncated"], true, "{nonempty:#?}");
+    assert!(
+        map_struct_field_names(nonempty)
+            .iter()
+            .any(|name| name == "__truncated__"),
+        "{nonempty:#?}"
+    );
+}
+
+#[test]
+fn e2e_cli_other_value_limits_keep_complete_values_at_the_exact_limit() {
+    let tmp = temp_dir("exact-other-limits");
+    let (out_dir, recorded) = compile_and_record_value_matrix(
+        &tmp,
+        "exact-other-limits",
+        "exact_other_limits",
+        &[
+            "--value-max-depth",
+            "2",
+            "--value-max-sequence-items",
+            "3",
+            "--value-max-binary-bytes",
+            "4",
+            "--value-max-string-bytes",
+            "5",
+        ],
+    );
+    assert_eq!(
+        recorded.status.code(),
+        Some(0),
+        "{}",
+        output_text(&recorded)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&recorded.stdout),
+        "exact-other-limits-ok\n"
+    );
+
+    let binds = sidecar_variable_binds(&out_dir);
+    let exact_list = sidecar_binding_values(&binds, "ExactList")
+        .into_iter()
+        .find(|value| value["kind"] == "list")
+        .unwrap_or_else(|| panic!("missing ExactList: {binds:#?}"));
+    assert_eq!(exact_list["truncated"], false, "{exact_list:#?}");
+    assert_eq!(
+        exact_list["elements"].as_array().map(Vec::len),
+        Some(3),
+        "{exact_list:#?}"
+    );
+
+    let exact_tuple = sidecar_binding_values(&binds, "ExactTuple")
+        .into_iter()
+        .find(|value| value["kind"] == "tuple")
+        .unwrap_or_else(|| panic!("missing ExactTuple: {binds:#?}"));
+    assert_eq!(exact_tuple["truncated"], false, "{exact_tuple:#?}");
+    assert_eq!(
+        exact_tuple["elements"].as_array().map(Vec::len),
+        Some(3),
+        "{exact_tuple:#?}"
+    );
+
+    let exact_string = sidecar_binding_values(&binds, "ExactString")
+        .into_iter()
+        .find(|value| value["kind"] == "string")
+        .unwrap_or_else(|| panic!("missing ExactString: {binds:#?}"));
+    assert_eq!(exact_string["truncated"], false, "{exact_string:#?}");
+    assert_eq!(exact_string["value"], "aaaaa", "{exact_string:#?}");
+
+    let exact_raw = sidecar_binding_values(&binds, "ExactRawBinary")
+        .into_iter()
+        .find(|value| value["kind"] == "raw")
+        .unwrap_or_else(|| panic!("missing ExactRawBinary: {binds:#?}"));
+    assert_eq!(exact_raw["truncated"], false, "{exact_raw:#?}");
+    assert_eq!(exact_raw["value"], "0x00FF1041", "{exact_raw:#?}");
+
+    let exact_depth = sidecar_binding_values(&binds, "ExactDepth")
+        .into_iter()
+        .find(|value| value["kind"] == "list")
+        .unwrap_or_else(|| panic!("missing ExactDepth: {binds:#?}"));
+    let inner = &exact_depth["elements"][0];
+    assert_eq!(inner["kind"], "list", "{exact_depth:#?}");
+    assert_eq!(inner["elements"][0]["kind"], "int", "{exact_depth:#?}");
+    assert_eq!(inner["elements"][0]["value"], 1, "{exact_depth:#?}");
+
+    let over_depth = sidecar_binding_values(&binds, "OverDepth")
+        .into_iter()
+        .find(|value| value["kind"] == "list")
+        .unwrap_or_else(|| panic!("missing OverDepth: {binds:#?}"));
+    assert_eq!(
+        over_depth["elements"][0]["elements"][0]["elements"][0]["kind"], "truncated",
+        "{over_depth:#?}"
+    );
+
+    let values = raw_ctfs_low_level_values(&out_dir, "erl.ct");
+    assert!(matches!(
+        find_named_value(&values, "ExactList"),
+        ValueRecord::Sequence { elements, .. } if elements.len() == 3
+    ));
+    assert!(matches!(
+        find_named_value(&values, "ExactTuple"),
+        ValueRecord::Tuple { elements, .. } if elements.len() == 3
+    ));
+    assert!(matches!(
+        find_named_value(&values, "ExactString"),
+        ValueRecord::String { text, .. } if text == "aaaaa"
+    ));
+    assert!(matches!(
+        find_named_value(&values, "ExactRawBinary"),
+        ValueRecord::Raw { r, .. } if r == "0x00FF1041"
+    ));
+}
+
 #[test]
 fn e2e_cli_structured_errors() {
     let tmp = temp_dir("errors");
