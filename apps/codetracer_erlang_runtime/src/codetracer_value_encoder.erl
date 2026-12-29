@@ -248,8 +248,18 @@ encode_map(Value, SourceLanguage, Limits, Depth) ->
 bounded_map_pairs(Iterator, SourceLanguage, Limits, Depth, MaxPairs) ->
     bounded_map_pairs(Iterator, SourceLanguage, Limits, Depth, MaxPairs, []).
 
-bounded_map_pairs(_Iterator, _SourceLanguage, _Limits, _Depth, 0, Acc) ->
-    {lists:reverse(Acc), true};
+bounded_map_pairs(Iterator, _SourceLanguage, _Limits, _Depth, 0, Acc) ->
+    %% Remaining hit the limit after writing MaxPairs entries. Truncated
+    %% only when the iterator still holds a pair that was left out, matching
+    %% bounded_list/5 and encode_tuple/4. Peek with maps:next/1 and do not
+    %% encode a pair that will not be written. Limit 0 with an empty map
+    %% therefore stays untruncated.
+    Truncated =
+        case maps:next(Iterator) of
+            none -> false;
+            {_Key, _Value, _Next} -> true
+        end,
+    {lists:reverse(Acc), Truncated};
 bounded_map_pairs(Iterator, SourceLanguage, Limits, Depth, Remaining, Acc) ->
     case maps:next(Iterator) of
         none ->

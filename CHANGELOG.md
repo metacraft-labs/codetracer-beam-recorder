@@ -43,6 +43,12 @@ Versions are SemVer; the canonical version lives in `Cargo.toml`.
 
 ### Fixed
 
+- A map whose pair count equals `--value-max-map-pairs` is no longer
+  marked truncated. The encoder used to set `"truncated":true` and add
+  `__truncated__` as soon as the pair budget hit zero, even when every
+  pair had been written. Truncation now happens only when at least one
+  pair is left out, including the limit-0 cases: an empty map stays
+  complete, a non-empty map is truncated.
 - The OTP 26 + Elixir 1.16 CI leg can start. Its toolchain came from
   each runner's unpinned `nixpkgs` registry entry, and once nixpkgs
   dropped the end-of-life `erlang_26` the leg failed before it started.
